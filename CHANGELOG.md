@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.3
+
+- Sinkronisasi versi dengan FishTools Studio v0.8.3.
+
 ## v0.7.5
 
 - Sinkronisasi versi dengan FishTools Studio v0.7.5.
