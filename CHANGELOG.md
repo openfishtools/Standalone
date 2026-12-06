@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.9.2
+
+- Sinkronisasi versi dengan FishTools Studio v0.9.2.
+
 ## v0.9.1
 
 - Perbaikan tombol Download pada notifikasi update aplikasi (`bridge/ofts-native.js`, `src-tauri/src/lib.rs`, `MainActivity.kt`): menambahkan pengunduh installer langsung dengan indikator progres dan peluncur setup otomatis di Windows (`download_app_update` + `launch_installer`), serta pembuka tautan browser sistem di Android (`openExternalUrl` + `DownloadListener`).
