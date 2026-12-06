@@ -78,12 +78,77 @@
       jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
       webp: 'image/webp',
+      gif: 'image/gif',
+      svg: 'image/svg+xml',
+      ogg: 'audio/ogg',
+      m4a: 'audio/mp4',
+      flac: 'audio/flac',
+      glb: 'model/gltf-binary',
+      apk: 'application/vnd.android.package-archive',
       zip: 'application/zip',
       json: 'application/json',
       ofts: 'application/octet-stream',
       fishpreset: 'application/json',
     };
     return map[ext] || 'application/octet-stream';
+  }
+
+  function toUint8Array(data) {
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) {
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    }
+    return new Uint8Array(data || 0);
+  }
+
+  const INTERNAL_HOSTS = {
+    'ofts.localhost': true,
+    'tauri.localhost': true,
+    'localhost': true,
+    '127.0.0.1': true,
+  };
+
+  function isExternalUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith('#') || /^javascript:/i.test(trimmed)) return false;
+    try {
+      const parsed = new URL(trimmed, window.location.href);
+      const proto = (parsed.protocol || '').toLowerCase();
+      if (proto === 'mailto:') return true;
+      if (proto === 'http:' || proto === 'https:') {
+        const host = (parsed.hostname || '').toLowerCase();
+        return !INTERNAL_HOSTS[host];
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function openExternalUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    let resolved = rawUrl.trim();
+    try {
+      resolved = new URL(resolved, window.location.href).href;
+    } catch (_) {}
+    if (
+      detectedPlatform === 'android' &&
+      window.AndroidNative &&
+      typeof window.AndroidNative.openExternalUrl === 'function'
+    ) {
+      try {
+        if (window.AndroidNative.openExternalUrl(resolved)) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    try {
+      await invoke('open_external_url', { url: resolved });
+      return true;
+    } catch (err) {
+      console.warn('[OFTSNative] open_external_url failed:', err);
+      return false;
+    }
   }
 
   const PROJECT_PATH_KEY = 'ofts_native_project_paths_v1';
@@ -139,12 +204,7 @@
       path: targetPath,
       write: async function (chunk, offset) {
         if (closed) throw new Error('Stream already closed');
-        const u8 =
-          chunk instanceof Uint8Array
-            ? chunk
-            : chunk instanceof ArrayBuffer
-            ? new Uint8Array(chunk)
-            : new Uint8Array(chunk.buffer, chunk.byteOffset || 0, chunk.byteLength || chunk.length);
+        const u8 = toUint8Array(chunk);
         const headers = { 'x-handle': String(handle) };
         if (typeof offset === 'number' && isFinite(offset) && offset >= 0) {
           headers['x-offset'] = String(Math.floor(offset));
@@ -229,10 +289,7 @@
   async function saveBytes(suggestedName, bytesOrPromise) {
     try {
       const data = await bytesOrPromise;
-      const buf =
-        data instanceof ArrayBuffer
-          ? new Uint8Array(data)
-          : new Uint8Array(data.buffer || data);
+      const buf = toUint8Array(data);
       if (detectedPlatform === 'android' || buf.byteLength >= STREAM_THRESHOLD) {
         return await saveBlobStreamed(
           new Blob([buf], { type: guessMime(suggestedName) }),
@@ -269,6 +326,28 @@
     }
   }
 
+  const origWindowOpen = typeof window.open === 'function' ? window.open.bind(window) : null;
+  window.open = function (url, target, features) {
+    if (url && typeof url === 'string') {
+      if (isExternalUrl(url)) {
+        openExternalUrl(url);
+        return { closed: false, close: function () {}, focus: function () {} };
+      }
+      try {
+        const parsed = new URL(url, window.location.href);
+        if (/\/CHANGELOG\.md$/i.test(parsed.pathname || '')) {
+          openExternalUrl('https://github.com/openfishtools/Studio/blob/main/CHANGELOG.md');
+          return { closed: false, close: function () {}, focus: function () {} };
+        }
+        if (target === '_blank' && INTERNAL_HOSTS[(parsed.hostname || '').toLowerCase()]) {
+          window.location.href = parsed.href;
+          return window;
+        }
+      } catch (_) {}
+    }
+    return origWindowOpen ? origWindowOpen(url, target, features) : null;
+  };
+
   const origAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () {
     const dl = this.getAttribute('download') || this.download;
@@ -278,23 +357,60 @@
       handleAnchorDownload(href, name);
       return;
     }
+    if (!dl && href && isExternalUrl(href)) {
+      openExternalUrl(href);
+      return;
+    }
     return origAnchorClick.apply(this, arguments);
   };
 
   document.addEventListener(
     'click',
     function (e) {
-      const anchor =
-        e.target && typeof e.target.closest === 'function'
-          ? e.target.closest('a[download]')
-          : null;
-      if (!anchor) return;
-      const href = anchor.href || '';
-      if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      const name = anchor.getAttribute('download') || anchor.download || 'download';
-      handleAnchorDownload(href, name);
+      const el = e.target && typeof e.target.closest === 'function' ? e.target : null;
+      if (!el) return;
+
+      const dlAnchor = el.closest('a[download]');
+      if (dlAnchor) {
+        const dlHref = dlAnchor.href || '';
+        if (dlHref.startsWith('blob:') || dlHref.startsWith('data:')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const name = dlAnchor.getAttribute('download') || dlAnchor.download || 'download';
+          handleAnchorDownload(dlHref, name);
+          return;
+        }
+      }
+
+      const link = el.closest('a[href]');
+      if (!link) return;
+      const rawAttr = link.getAttribute('href') || '';
+      if (!rawAttr || rawAttr.startsWith('#') || /^javascript:/i.test(rawAttr)) return;
+
+      const href = link.href || '';
+      if (isExternalUrl(href)) {
+        e.preventDefault();
+        e.stopPropagation();
+        openExternalUrl(href);
+        return;
+      }
+
+      if (link.target === '_blank') {
+        try {
+          const parsed = new URL(href, window.location.href);
+          if (/\/CHANGELOG\.md$/i.test(parsed.pathname || '')) {
+            e.preventDefault();
+            e.stopPropagation();
+            openExternalUrl('https://github.com/openfishtools/Studio/blob/main/CHANGELOG.md');
+            return;
+          }
+          if (INTERNAL_HOSTS[(parsed.hostname || '').toLowerCase()]) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.location.href = parsed.href;
+          }
+        } catch (_) {}
+      }
     },
     true
   );
@@ -348,22 +464,88 @@
   window.__OFTS_HANDLE_BACK__ = function () {
     const ev = new CustomEvent('oftsback', { cancelable: true });
     const notCancelled = window.dispatchEvent(ev);
-    if (notCancelled) {
-      if (
-        window.Modal &&
-        typeof window.Modal.isOpen === 'function' &&
-        window.Modal.isOpen() &&
-        typeof window.Modal.close === 'function'
-      ) {
-        window.Modal.close(false);
-        return;
+    if (!notCancelled) return;
+
+    if (window.isExporting) {
+      return;
+    }
+
+    if (
+      window.ContextMenu &&
+      window.ContextMenu.isOpen &&
+      typeof window.ContextMenu.close === 'function'
+    ) {
+      window.ContextMenu.close();
+      return;
+    }
+
+    if (
+      window.Popover &&
+      typeof window.Popover.isOpen === 'function' &&
+      window.Popover.isOpen() &&
+      typeof window.Popover.close === 'function'
+    ) {
+      window.Popover.close();
+      return;
+    }
+
+    if (
+      window.Drawer &&
+      window.Drawer.activeDrawer &&
+      typeof window.Drawer.close === 'function'
+    ) {
+      window.Drawer.close();
+      return;
+    }
+
+    const expOverlay = document.getElementById('export-overlay');
+    if (
+      expOverlay &&
+      expOverlay.classList.contains('is-active') &&
+      typeof window.closeExportOverlay === 'function'
+    ) {
+      window.closeExportOverlay();
+      return;
+    }
+
+    if (
+      window.Modal &&
+      (window.Modal.activeModal ||
+        (typeof window.Modal.isOpen === 'function' && window.Modal.isOpen())) &&
+      typeof window.Modal.close === 'function'
+    ) {
+      window.Modal.close(false);
+      return;
+    }
+
+    const openBackdrop = document.querySelector('.modal-backdrop.is-active');
+    if (openBackdrop) {
+      openBackdrop.classList.remove('is-active');
+      return;
+    }
+
+    const editorBackBtn = document.getElementById('editor-project-back-btn');
+    if (editorBackBtn) {
+      editorBackBtn.click();
+      return;
+    }
+
+    const pathname = window.location.pathname || '';
+    const isDashboard = pathname === '/' || /\/index\.html$/i.test(pathname);
+    if (!isDashboard) {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        window.location.href = 'index.html';
       }
-      if (
-        window.AndroidNative &&
-        typeof window.AndroidNative.exitApp === 'function'
-      ) {
-        window.AndroidNative.exitApp();
-      }
+      return;
+    }
+
+    if (
+      window.AndroidNative &&
+      typeof window.AndroidNative.exitApp === 'function'
+    ) {
+      window.AndroidNative.exitApp();
     }
   };
 
@@ -426,6 +608,16 @@
       console.error('[OFTSNative] Failed to open .ofts file:', err);
       alert('Failed to open .ofts file: ' + (err && err.message ? err.message : err));
     }
+  }
+
+  if (
+    window.AndroidNative &&
+    typeof window.AndroidNative.takePendingOftsFile === 'function'
+  ) {
+    try {
+      const androidOfts = window.AndroidNative.takePendingOftsFile();
+      if (androidOfts) openOftsPath(androidOfts);
+    } catch (_) {}
   }
 
   invoke('take_launch_file')
@@ -528,6 +720,9 @@
     saveSettings: function (obj) {
       return invoke('storage_save_settings', { json: JSON.stringify(obj) });
     },
+    clearSettings: function () {
+      return invoke('storage_clear_settings');
+    },
     listProjects: async function () {
       const arr = await invoke('storage_list_projects');
       return (arr || [])
@@ -553,7 +748,10 @@
     deleteProject: function (id) {
       return invoke('storage_delete_project', { id: String(id) });
     },
-    clearProjects: function () {
+    clearProjects: async function () {
+      try {
+        await invoke('preview_cache_clear');
+      } catch (_) {}
       return invoke('storage_clear_projects');
     },
     saveMedia: async function (item) {
@@ -709,9 +907,7 @@
 
   function unpackModelDataBin(rawBuf) {
     try {
-      const u8 = rawBuf instanceof Uint8Array
-        ? rawBuf
-        : (rawBuf instanceof ArrayBuffer ? new Uint8Array(rawBuf) : new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength));
+      const u8 = toUint8Array(rawBuf);
       if (u8.byteLength < 8 || u8[0] !== 0x4f || u8[1] !== 0x46 || u8[2] !== 0x33 || u8[3] !== 0x44) return null;
       const headerLen = new DataView(u8.buffer, u8.byteOffset, u8.byteLength).getUint32(4, true);
       const headerPad = (4 - (headerLen % 4)) % 4;
@@ -750,12 +946,7 @@
     },
     FS: async function (op, name, data) {
       if (op === 'writeFile') {
-        const u8 =
-          data instanceof Uint8Array
-            ? data
-            : data instanceof ArrayBuffer
-            ? new Uint8Array(data)
-            : new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength || data.length);
+        const u8 = toUint8Array(data);
         await invoke('ffmpeg_write_file', toIpcBinaryPayload(u8), {
           headers: { 'x-name': encodeURIComponent(String(name)) },
         });
@@ -853,17 +1044,15 @@
     },
     setWindowTitle: function (title) {
       if (detectedPlatform === 'android') return Promise.resolve();
-      const full = title ? title + ' — FishTools Studio' : 'FishTools Studio';
+      const full = title ? title + ' - FishTools Studio' : 'FishTools Studio';
       return invoke('set_window_title', { title: full }).catch(function () {});
     },
+    openExternal: openExternalUrl,
     readFile: function (path) {
       return invoke('read_file_bytes', { path: path });
     },
     writeFile: function (path, data) {
-      const buf =
-        data instanceof ArrayBuffer
-          ? new Uint8Array(data)
-          : new Uint8Array(data.buffer || data);
+      const buf = toUint8Array(data);
       return invoke('write_file_bytes', toIpcBinaryPayload(buf), {
         headers: { 'x-path': encodeURIComponent(path) },
       });
@@ -902,10 +1091,18 @@
     checkAppUpdate: checkAppUpdate,
   };
 
-  // 12. Lightweight Standalone App Update Checker (GitHub Releases API — Option A)
+  // 12. Standalone App Update Checker, Direct Installer Downloader & Settings Integration
   function compareSemver(a, b) {
-    const pa = String(a || '').replace(/^v/i, '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
-    const pb = String(b || '').replace(/^v/i, '').split('.').map(function (n) { return parseInt(n, 10) || 0; });
+    const pa = String(a || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map(function (n) { return parseInt(n, 10) || 0; });
+    const pb = String(b || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map(function (n) { return parseInt(n, 10) || 0; });
     const len = Math.max(pa.length, pb.length, 3);
     for (let i = 0; i < len; i++) {
       const va = pa[i] || 0;
@@ -915,40 +1112,220 @@
     return 0;
   }
 
-  function showAppUpdateBanner(latestVer, downloadUrl, releaseUrl) {
-    if (document.getElementById('ofts-app-update-banner')) return;
-    const bar = document.createElement('div');
-    bar.id = 'ofts-app-update-banner';
-    bar.style.cssText =
-      'position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;align-items:center;gap:10px;' +
-      'padding:10px 12px;border-radius:10px;background:var(--bg-panel);color:var(--text-primary);' +
-      'border:1px solid var(--border-panel);font-size:12px;font-weight:500;';
-    const label = document.createElement('span');
-    label.textContent = 'App Update ' + latestVer + ' available';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.textContent = 'Download';
-    btn.style.cssText =
-      'padding:5px 10px;border-radius:6px;border:none;cursor:pointer;font-size:12px;font-weight:600;' +
-      'background:var(--color-primary);color:var(--bg-canvas);';
-    btn.addEventListener('click', function () {
-      try { window.open(downloadUrl || releaseUrl, '_blank', 'noopener'); } catch (_) {}
+  function formatSizeMb(bytes) {
+    if (!bytes || !isFinite(bytes) || bytes <= 0) return '';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function onDomReady(fn) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', fn, { once: true });
+    } else {
+      fn();
+    }
+  }
+
+  function showAppUpdateBanner(updateData) {
+    if (!updateData || !updateData.latestVersion) return;
+    onDomReady(function () {
+      if (!document.body) return;
+      const existing = document.getElementById('ofts-app-update-banner');
+      if (existing) existing.remove();
+
+      const latestVer = updateData.latestVersion;
+      const downloadUrl = updateData.downloadUrl || updateData.releaseUrl || '';
+      const releaseUrl = updateData.releaseUrl || downloadUrl;
+      const assetName = updateData.assetName || '';
+      const assetSize = updateData.assetSize || 0;
+      const canDirectInstall =
+        detectedPlatform === 'windows' &&
+        Boolean(downloadUrl && /\.exe$/i.test(assetName || downloadUrl));
+
+      const isNarrow = window.innerWidth <= 600;
+      const bar = document.createElement('div');
+      bar.id = 'ofts-app-update-banner';
+      bar.setAttribute('role', 'status');
+      bar.style.cssText =
+        'position:fixed;z-index:2147483640;display:flex;flex-direction:column;gap:8px;' +
+        (isNarrow
+          ? 'left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom, 0px));'
+          : 'right:16px;bottom:16px;min-width:290px;max-width:380px;') +
+        'padding:11px 13px;border-radius:12px;' +
+        'background:var(--bg-panel, #212a1a);color:var(--text-primary, #c7dc9c);' +
+        'border:1px solid var(--border-panel, #313d27);font-size:12px;font-weight:500;' +
+        'pointer-events:auto;box-sizing:border-box;';
+
+      const topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;';
+
+      const textWrap = document.createElement('div');
+      textWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;';
+
+      const label = document.createElement('span');
+      label.style.cssText = 'font-weight:700;font-size:12.5px;line-height:1.3;color:var(--text-primary, #c7dc9c);';
+      label.textContent = 'App Update ' + latestVer + ' available';
+
+      const subRow = document.createElement('div');
+      subRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted, #b4c49c);';
+
+      const platLabel = detectedPlatform === 'android' ? 'Android APK' : 'Windows Installer';
+      const sizeStr = formatSizeMb(assetSize);
+      const metaSpan = document.createElement('span');
+      metaSpan.textContent = sizeStr ? (platLabel + ' - ' + sizeStr) : platLabel;
+      subRow.appendChild(metaSpan);
+
+      if (releaseUrl) {
+        const notesBtn = document.createElement('button');
+        notesBtn.type = 'button';
+        notesBtn.textContent = 'Release Notes';
+        notesBtn.style.cssText =
+          'padding:0;border:none;background:transparent;cursor:pointer;font-size:11px;' +
+          'font-family:inherit;font-weight:600;text-decoration:underline;color:var(--color-primary, #c7dc9c);';
+        notesBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openExternalUrl(releaseUrl);
+        });
+        subRow.appendChild(notesBtn);
+      }
+
+      textWrap.appendChild(label);
+      textWrap.appendChild(subRow);
+
+      const actionWrap = document.createElement('div');
+      actionWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Download';
+      btn.style.cssText =
+        'padding:6px 12px;border-radius:8px;border:none;cursor:pointer;font-size:12px;' +
+        'font-family:inherit;font-weight:700;white-space:nowrap;' +
+        'background:var(--color-primary, #c7dc9c);color:var(--bg-canvas, #151b10);';
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '\u00d7';
+      closeBtn.setAttribute('aria-label', 'Dismiss update');
+      closeBtn.style.cssText =
+        'padding:3px 7px;border-radius:6px;border:none;cursor:pointer;font-size:15px;line-height:1;' +
+        'background:transparent;color:var(--text-muted, #b4c49c);';
+
+      const progressWrap = document.createElement('div');
+      progressWrap.style.cssText =
+        'display:none;width:100%;height:4px;border-radius:999px;overflow:hidden;' +
+        'background:var(--bg-dashboard, #1b2315);';
+      const progressFill = document.createElement('div');
+      progressFill.style.cssText =
+        'height:100%;width:0%;border-radius:999px;transition:width 0.12s linear;' +
+        'background:var(--color-primary, #c7dc9c);';
+      progressWrap.appendChild(progressFill);
+
+      let downloadedInstallerPath = null;
+      let isBusy = false;
+      let unlistenProgress = null;
+
+      function cleanupListener() {
+        if (typeof unlistenProgress === 'function') {
+          try { unlistenProgress(); } catch (_) {}
+          unlistenProgress = null;
+        }
+      }
+
+      closeBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanupListener();
+        try { sessionStorage.setItem('ofts_app_update_dismissed', latestVer); } catch (_) {}
+        bar.remove();
+      });
+
+      btn.addEventListener('click', async function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isBusy) return;
+
+        if (downloadedInstallerPath) {
+          isBusy = true;
+          btn.disabled = true;
+          btn.textContent = 'Installing...';
+          try {
+            await invoke('launch_installer', { path: downloadedInstallerPath });
+          } catch (_) {
+            openExternalUrl(downloadUrl || releaseUrl);
+          } finally {
+            isBusy = false;
+            btn.disabled = false;
+            btn.textContent = 'Install Now';
+          }
+          return;
+        }
+
+        if (!canDirectInstall) {
+          isBusy = true;
+          btn.textContent = 'Opening...';
+          await openExternalUrl(downloadUrl || releaseUrl);
+          setTimeout(function () {
+            isBusy = false;
+            btn.textContent = 'Download';
+          }, 1200);
+          return;
+        }
+
+        isBusy = true;
+        btn.disabled = true;
+        btn.style.opacity = '0.85';
+        btn.textContent = 'Downloading 0%';
+        progressWrap.style.display = 'block';
+        progressFill.style.width = '2%';
+
+        try {
+          unlistenProgress = await listen('app-update-progress', function (ev) {
+            const p = (ev && ev.payload) || {};
+            if (typeof p.percent === 'number' && isFinite(p.percent)) {
+              const clamped = Math.max(2, Math.min(100, p.percent));
+              progressFill.style.width = clamped.toFixed(1) + '%';
+              btn.textContent = 'Downloading ' + Math.round(clamped) + '%';
+            } else if (p.downloaded_bytes) {
+              btn.textContent = 'Downloading ' + formatSizeMb(p.downloaded_bytes);
+            }
+          });
+
+          const savedPath = await invoke('download_app_update', {
+            url: downloadUrl,
+            fileName: assetName || null,
+          });
+          cleanupListener();
+          downloadedInstallerPath = savedPath;
+          progressFill.style.width = '100%';
+          btn.textContent = 'Installing...';
+          metaSpan.textContent = 'Installer ready - launching setup...';
+
+          await invoke('launch_installer', { path: savedPath });
+          isBusy = false;
+          btn.disabled = false;
+          btn.style.opacity = '1';
+          btn.textContent = 'Install Now';
+        } catch (err) {
+          cleanupListener();
+          console.warn('[OFTSNative] Direct update download failed, falling back to browser:', err);
+          isBusy = false;
+          btn.disabled = false;
+          btn.style.opacity = '1';
+          progressWrap.style.display = 'none';
+          btn.textContent = 'Download';
+          await openExternalUrl(downloadUrl || releaseUrl);
+        }
+      });
+
+      actionWrap.appendChild(btn);
+      actionWrap.appendChild(closeBtn);
+      topRow.appendChild(textWrap);
+      topRow.appendChild(actionWrap);
+      bar.appendChild(topRow);
+      bar.appendChild(progressWrap);
+      document.body.appendChild(bar);
     });
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = '×';
-    closeBtn.setAttribute('aria-label', 'Dismiss update');
-    closeBtn.style.cssText =
-      'padding:2px 6px;border-radius:6px;border:none;cursor:pointer;font-size:14px;line-height:1;' +
-      'background:transparent;color:var(--text-muted);';
-    closeBtn.addEventListener('click', function () {
-      try { sessionStorage.setItem('ofts_app_update_dismissed', latestVer); } catch (_) {}
-      bar.remove();
-    });
-    bar.appendChild(label);
-    bar.appendChild(btn);
-    bar.appendChild(closeBtn);
-    document.body.appendChild(bar);
   }
 
   async function checkAppUpdate(force) {
@@ -958,6 +1335,7 @@
       if (!currentVer) return null;
       const resp = await fetch('https://api.github.com/repos/openfishtools/Standalone/releases/latest', {
         headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store',
       });
       if (!resp || !resp.ok) return null;
       const rel = await resp.json();
@@ -968,32 +1346,147 @@
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
       let asset = null;
       if (detectedPlatform === 'android') {
-        asset = assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
+        asset =
+          assets.find(function (a) { return a && /arm64.*\.apk$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
       } else {
-        asset = assets.find(function (a) { return a && /setup\.exe$/i.test(a.name || ''); }) ||
-                assets.find(function (a) { return a && /\.exe$/i.test(a.name || ''); });
+        asset =
+          assets.find(function (a) { return a && /setup\.exe$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.msi$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.exe$/i.test(a.name || ''); });
       }
       const downloadUrl = (asset && asset.browser_download_url) || rel.html_url || '';
-      const dismissed = (function () {
-        try { return sessionStorage.getItem('ofts_app_update_dismissed'); } catch (_) { return null; }
-      })();
-      if (force || dismissed !== latestTag) {
-        showAppUpdateBanner(latestTag, downloadUrl, rel.html_url || '');
-      }
-      return {
+      const result = {
         updateAvailable: true,
         currentVersion: currentVer,
         latestVersion: latestTag,
         downloadUrl: downloadUrl,
         releaseUrl: rel.html_url || '',
+        assetName: (asset && asset.name) || '',
+        assetSize: (asset && asset.size) || 0,
       };
+      const dismissed = (function () {
+        try { return sessionStorage.getItem('ofts_app_update_dismissed'); } catch (_) { return null; }
+      })();
+      if (force || dismissed !== latestTag) {
+        showAppUpdateBanner(result);
+      }
+      return result;
     } catch (_) {
       return null;
     }
   }
 
+  // 13. Native UI Enhancements: Factory Reset Hook, Dashboard Settings Controls & Legal Page Back Button
+  onDomReady(function () {
+    // Ensure Factory Reset also wipes native settings.json and preview cache
+    if (window.FishDatabase && typeof window.FishDatabase.factoryReset === 'function' && !window.FishDatabase._oftsResetWrapped) {
+      const origReset = window.FishDatabase.factoryReset.bind(window.FishDatabase);
+      window.FishDatabase.factoryReset = async function () {
+        try { await invoke('storage_clear_settings'); } catch (_) {}
+        try { await invoke('preview_cache_clear'); } catch (_) {}
+        return origReset();
+      };
+      window.FishDatabase._oftsResetWrapped = true;
+    }
+
+    // Add "Back to Studio" button on standalone legal pages (privacy.html / terms.html)
+    const pathname = window.location.pathname || '';
+    if (/\/(privacy|terms)\.html$/i.test(pathname) && document.body && !document.getElementById('ofts-legal-back-btn')) {
+      const backBtn = document.createElement('button');
+      backBtn.id = 'ofts-legal-back-btn';
+      backBtn.type = 'button';
+      backBtn.textContent = '\u2190 Back to Studio';
+      backBtn.style.cssText =
+        'position:fixed;top:calc(14px + env(safe-area-inset-top, 0px));left:14px;z-index:99999;' +
+        'padding:8px 14px;border-radius:10px;border:1px solid var(--border-panel, #313d27);' +
+        'background:var(--bg-panel, #212a1a);color:var(--color-primary, #c7dc9c);' +
+        'font-family:inherit;font-size:12px;font-weight:700;cursor:pointer;';
+      backBtn.addEventListener('click', function () {
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          window.location.href = 'index.html';
+        }
+      });
+      document.body.appendChild(backBtn);
+    }
+
+    // Inject Standalone App version + Check Update + Runtime & Cache actions inside Dashboard Settings modal
+    const infoGroup = document.querySelector('#modal-settings .settings-group-info');
+    if (infoGroup && !document.getElementById('ofts-native-settings-rows')) {
+      const wrap = document.createElement('div');
+      wrap.id = 'ofts-native-settings-rows';
+      wrap.style.cssText = 'display:contents;';
+
+      const appRow = document.createElement('div');
+      appRow.className = 'settings-info-row';
+      const appLbl = document.createElement('span');
+      appLbl.className = 'settings-info-label';
+      appLbl.textContent = 'Standalone App';
+      const appVal = document.createElement('span');
+      appVal.className = 'settings-info-val';
+      appVal.textContent = '...';
+      appRow.appendChild(appLbl);
+      appRow.appendChild(appVal);
+
+      invoke('app_info')
+        .then(function (inf) {
+          if (inf && inf.version) {
+            const pName = inf.platform === 'android' ? 'Android' : 'Desktop';
+            appVal.textContent = 'v' + inf.version + ' (' + pName + ')';
+          }
+        })
+        .catch(function () {});
+
+      const ctrlRow = document.createElement('div');
+      ctrlRow.className = 'settings-info-row';
+      ctrlRow.style.cssText = 'padding-top:6px;gap:8px;justify-content:flex-end;flex-wrap:wrap;';
+
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'settings-action-btn';
+      checkBtn.textContent = 'Check App Update';
+      checkBtn.addEventListener('click', async function (e) {
+        e.preventDefault();
+        checkBtn.disabled = true;
+        checkBtn.textContent = 'Checking...';
+        const res = await checkAppUpdate(true);
+        checkBtn.disabled = false;
+        if (!res) {
+          checkBtn.textContent = 'Offline / Retry';
+        } else if (res.updateAvailable) {
+          checkBtn.textContent = 'Update ' + res.latestVersion;
+          if (window.Modal && typeof window.Modal.close === 'function') {
+            window.Modal.close('modal-settings');
+          }
+        } else {
+          checkBtn.textContent = 'Up to Date';
+        }
+        setTimeout(function () {
+          checkBtn.textContent = 'Check App Update';
+        }, 2500);
+      });
+
+      const cacheBtn = document.createElement('button');
+      cacheBtn.type = 'button';
+      cacheBtn.className = 'settings-action-btn';
+      cacheBtn.textContent = 'Runtime & Cache';
+      cacheBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        invoke('open_updater_ui').catch(function () {});
+      });
+
+      ctrlRow.appendChild(checkBtn);
+      ctrlRow.appendChild(cacheBtn);
+      wrap.appendChild(appRow);
+      wrap.appendChild(ctrlRow);
+      infoGroup.appendChild(wrap);
+    }
+  });
+
   // Auto-check once on Dashboard startup (non-blocking, silent when offline)
   if (typeof window !== 'undefined' && /\/(index\.html)?$/i.test(window.location.pathname || '')) {
-    setTimeout(function () { checkAppUpdate(false); }, 4000);
+    setTimeout(function () { checkAppUpdate(false); }, 3000);
   }
 })();

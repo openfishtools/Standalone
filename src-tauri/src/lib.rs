@@ -4,11 +4,21 @@ mod native_storage;
 mod studio_cache;
 
 use percent_encoding::percent_decode_str;
+use std::fs::{self, File};
+use std::io::Write;
 use std::sync::Mutex;
-#[cfg(desktop)]
+use std::time::{Duration, Instant};
 use tauri::Emitter;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+
+#[derive(Clone, serde::Serialize)]
+struct AppUpdateProgress {
+    stage: String,
+    percent: Option<f64>,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+}
 
 struct LaunchFile(Mutex<Option<String>>);
 struct LaunchDeepLink(Mutex<Option<String>>);
@@ -99,6 +109,309 @@ fn open_updater_ui(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Invalid updater URL: {}", e))?;
     win.navigate(url)
         .map_err(|e| format!("Failed navigating to updater: {}", e))
+}
+
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.contains('\r')
+        || trimmed.contains('\n')
+    {
+        return Err("Invalid URL".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("Unsupported URL scheme".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(windows)]
+fn shell_open_windows(target: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lpOperation: *const u16,
+            lpFile: *const u16,
+            lpParameters: *const u16,
+            lpDirectory: *const u16,
+            nShowCmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let file: Vec<u16> = OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let code = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed with code {}", code))
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let clean = validate_external_url(&url)?;
+    #[cfg(windows)]
+    {
+        return shell_open_windows(&clean);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed opening URL: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed opening URL: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = clean;
+        Err("Use AndroidNative.openExternalUrl on Android".to_string())
+    }
+}
+
+fn is_trusted_update_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "github.com"
+        || h.ends_with(".github.com")
+        || h == "githubusercontent.com"
+        || h.ends_with(".githubusercontent.com")
+}
+
+fn sanitize_update_filename(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim().trim_matches('.').replace("..", "_");
+    if trimmed.is_empty() {
+        "FishTools-Studio-Update.exe".to_string()
+    } else {
+        trimmed
+    }
+}
+
+#[tauri::command]
+async fn download_app_update(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: Option<String>,
+) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|e| format!("Invalid update URL: {}", e))?;
+    if parsed.scheme() != "https" {
+        return Err("Update URL must use HTTPS".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Update URL missing host".to_string())?;
+    if !is_trusted_update_host(host) {
+        return Err(format!("Untrusted update host: {}", host));
+    }
+
+    let raw_name = file_name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            parsed
+                .path_segments()
+                .and_then(|segs| segs.last())
+                .map(|s| percent_decode_str(s).decode_utf8_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "FishTools-Studio-setup.exe".to_string());
+    let safe_name = sanitize_update_filename(&raw_name);
+
+    let updates_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("Failed resolving app_cache_dir: {}", e))?
+        .join("updates");
+    fs::create_dir_all(&updates_dir)
+        .map_err(|e| format!("Failed creating updates dir: {}", e))?;
+
+    let dest_path = updates_dir.join(&safe_name);
+    let part_path = updates_dir.join(format!("{}.part", safe_name));
+    if part_path.exists() {
+        let _ = fs::remove_file(&part_path);
+    }
+
+    let _ = app.emit(
+        "app-update-progress",
+        AppUpdateProgress {
+            stage: "connecting".to_string(),
+            percent: Some(0.0),
+            downloaded_bytes: 0,
+            total_bytes: None,
+        },
+    );
+
+    let client = reqwest::Client::builder()
+        .user_agent("OpenFishTools-Standalone")
+        .connect_timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let mut resp = client
+        .get(parsed)
+        .send()
+        .await
+        .map_err(|e| format!("Failed starting update download: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Download returned HTTP {}", resp.status()));
+    }
+
+    if let Some(final_host) = resp.url().host_str() {
+        if !is_trusted_update_host(final_host) {
+            return Err(format!("Untrusted redirect host: {}", final_host));
+        }
+    }
+
+    let total_bytes = resp.content_length();
+    let mut file =
+        File::create(&part_path).map_err(|e| format!("Failed creating update file: {}", e))?;
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            format!("Interrupted update download: {}", e)
+        })?
+    {
+        if let Err(e) = file.write_all(&chunk) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(format!("Failed writing update chunk: {}", e));
+        }
+        downloaded += chunk.len() as u64;
+
+        if last_emit.elapsed() >= Duration::from_millis(100) {
+            let pct = match total_bytes {
+                Some(total) if total > 0 => Some((downloaded as f64 / total as f64) * 100.0),
+                _ => None,
+            };
+            let _ = app.emit(
+                "app-update-progress",
+                AppUpdateProgress {
+                    stage: "downloading".to_string(),
+                    percent: pct,
+                    downloaded_bytes: downloaded,
+                    total_bytes,
+                },
+            );
+            last_emit = Instant::now();
+        }
+    }
+
+    let _ = file.flush();
+    drop(file);
+
+    if downloaded == 0 {
+        let _ = fs::remove_file(&part_path);
+        return Err("Downloaded update file is empty".to_string());
+    }
+
+    if dest_path.exists() {
+        let _ = fs::remove_file(&dest_path);
+    }
+    fs::rename(&part_path, &dest_path)
+        .map_err(|e| format!("Failed finalizing update file: {}", e))?;
+
+    let _ = app.emit(
+        "app-update-progress",
+        AppUpdateProgress {
+            stage: "ready".to_string(),
+            percent: Some(100.0),
+            downloaded_bytes: downloaded,
+            total_bytes: Some(downloaded),
+        },
+    );
+
+    Ok(dest_path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn launch_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let updates_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("Failed resolving app_cache_dir: {}", e))?
+        .join("updates");
+    let canon_dir = fs::canonicalize(&updates_dir)
+        .map_err(|e| format!("Updates directory not found: {}", e))?;
+    let canon_file = fs::canonicalize(path.trim())
+        .map_err(|e| format!("Installer file not found: {}", e))?;
+
+    if !canon_file.starts_with(&canon_dir) || !canon_file.is_file() {
+        return Err("Installer path outside trusted updates directory".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let is_exe = canon_file
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("exe"))
+            .unwrap_or(false);
+        if !is_exe {
+            return Err("Expected .exe installer on Windows".to_string());
+        }
+        let target_str = canon_file.to_string_lossy().into_owned();
+        shell_open_windows(&target_str)?;
+        let app_clone = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(650));
+            app_clone.exit(0);
+        });
+        return Ok(());
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (app, canon_file);
+        Err("Direct installer launch is only supported on Windows".to_string())
+    }
 }
 
 #[tauri::command]
@@ -236,6 +549,9 @@ pub fn run() {
             clear_studio_cache,
             get_studio_entry_url,
             open_updater_ui,
+            open_external_url,
+            download_app_update,
+            launch_installer,
             read_file_bytes,
             write_file_bytes,
             pick_save_path,
@@ -250,6 +566,7 @@ pub fn run() {
             native_storage::storage_get_stats,
             native_storage::storage_get_settings,
             native_storage::storage_save_settings,
+            native_storage::storage_clear_settings,
             native_storage::storage_list_projects,
             native_storage::storage_get_project,
             native_storage::storage_save_project,

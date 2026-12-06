@@ -168,6 +168,11 @@ html, body {
   background-color: var(--bg-panel-hover);
 }
 
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .btn-primary {
   background-color: var(--color-primary);
   color: var(--bg-canvas);

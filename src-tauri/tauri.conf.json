@@ -4,6 +4,7 @@
   "version": "0.9.1",
   "identifier": "com.cutefish.studio",
   "build": {
+    "beforeDevCommand": "node scripts/sync-version.js --allow-fallback",
     "frontendDist": "../shell"
   },
   "app": {

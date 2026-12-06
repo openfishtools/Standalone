@@ -76,6 +76,11 @@ for (const entry of fs.readdirSync(outDir)) {
   fs.rmSync(path.join(outDir, entry), { recursive: true, force: true });
 }
 
+// Always sync Standalone version to Studio automatically before building
+if (process.env.SKIP_VERSION_SYNC !== '1') {
+  run('node', [path.join('scripts', 'sync-version.js'), '--allow-fallback']);
+}
+
 if (mode === 'debug') {
   run('node', [path.join('scripts', 'pack-debug-studio.js')]);
 }

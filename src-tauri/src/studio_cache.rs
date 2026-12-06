@@ -51,7 +51,13 @@ const ALLOWED_DIRS: &[&str] = &[
     "vendor/",
 ];
 
-const ALLOWED_ROOT_FILES: &[&str] = &["manifest.webmanifest", "version.json", "sw.js"];
+const ALLOWED_ROOT_FILES: &[&str] = &[
+    "manifest.webmanifest",
+    "version.json",
+    "sw.js",
+    "CHANGELOG.md",
+    "LICENSE",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheMeta {
@@ -183,6 +189,8 @@ fn mime_for_path(path: &str) -> &'static str {
         "application/wasm"
     } else if lower.ends_with(".json") || lower.ends_with(".webmanifest") {
         "application/json; charset=utf-8"
+    } else if lower.ends_with(".md") || lower.ends_with(".txt") || lower == "license" {
+        "text/plain; charset=utf-8"
     } else if lower.ends_with(".svg") {
         "image/svg+xml"
     } else if lower.ends_with(".png") {
@@ -278,6 +286,7 @@ async fn fetch_remote_ref(client: &reqwest::Client) -> Result<String, String> {
 
     let resp = client
         .get(VERSION_RAW_URL)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await
         .map_err(|e| format!("Network error: {}", e))?;
@@ -288,9 +297,14 @@ async fn fetch_remote_ref(client: &reqwest::Client) -> Result<String, String> {
 
     if let Some(etag) = resp.headers().get(reqwest::header::ETAG) {
         if let Ok(s) = etag.to_str() {
-            let clean = s.trim_matches('"').trim().to_string();
+            let clean = s
+                .trim()
+                .trim_start_matches("W/")
+                .trim_matches('"')
+                .trim()
+                .to_string();
             if !clean.is_empty() {
-                return Ok(clean);
+                return Ok(format!("etag:{}", clean));
             }
         }
     }
@@ -326,7 +340,7 @@ pub async fn prepare_studio(app: AppHandle, force: bool) -> Result<PrepareResult
             emit_progress(
                 &app,
                 "ready",
-                "Mode debug — memuat Studio lokal",
+                "Mode debug - memuat Studio lokal",
                 &ver,
                 Some(100.0),
                 true,
@@ -354,7 +368,7 @@ pub async fn prepare_studio(app: AppHandle, force: bool) -> Result<PrepareResult
                 emit_progress(
                     &app,
                     "ready",
-                    "Mode debug — Studio siap",
+                    "Mode debug - Studio siap",
                     &ver,
                     Some(100.0),
                     true,
@@ -502,7 +516,7 @@ pub async fn prepare_studio(app: AppHandle, force: bool) -> Result<PrepareResult
                 emit_progress(
                     &app,
                     "ready",
-                    "Mode offline — memuat cache lokal",
+                    "Mode offline - memuat cache lokal",
                     &meta.version,
                     Some(100.0),
                     true,

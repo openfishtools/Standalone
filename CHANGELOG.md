@@ -2,7 +2,14 @@
 
 ## v0.9.1
 
-- Sinkronisasi versi dengan FishTools Studio v0.9.1.
+- Perbaikan tombol Download pada notifikasi update aplikasi (`bridge/ofts-native.js`, `src-tauri/src/lib.rs`, `MainActivity.kt`): menambahkan pengunduh installer langsung dengan indikator progres dan peluncur setup otomatis di Windows (`download_app_update` + `launch_installer`), serta pembuka tautan browser sistem di Android (`openExternalUrl` + `DownloadListener`).
+- Intersepsi tautan eksternal (`target="_blank"` dan `window.open`) agar dibuka di browser default sistem tanpa menimpa sesi WebView Studio, ditambah tombol kembali pada halaman lokal `privacy.html` dan `terms.html`.
+- Perbaikan navigasi tombol Back Android (`__OFTS_HANDLE_BACK__` dan `shell/loader.js`) agar menutup ContextMenu, Popover, Drawer, Export Overlay, dan Modal secara berurutan serta menyimpan project sebelum kembali dari Editor ke Dashboard.
+- Penambahan informasi versi aplikasi, tombol `Check App Update`, dan akses `Runtime & Cache` langsung di dalam modal Settings Dashboard Studio.
+- Peningkatan layar `Studio Settings` (`?manage=1`) dan loader startup: menampilkan detail progres sinkronisasi, opsi lewati ke cache offline saat jaringan lambat, serta tombol update aplikasi Standalone.
+- Penulisan atomik untuk file project, metadata media, dan pengaturan lokal di `native_storage.rs`, pembersihan `settings.json` saat Factory Reset, serta dukungan pembukaan file `.ofts` dari intent `content://` di Android.
+- Sinkronisasi `Cargo.lock` di `scripts/sync-version.js` dan perbaikan ekstraksi `CHANGELOG.md` lintas akhir baris (CRLF/LF) pada workflow rilis.
+- Otomatisasi sinkronisasi versi ke Studio pada script build/dev dan perbaikan checkout tag pada workflow rilis GitHub Actions.
 
 ## v0.8.8
 
@@ -19,6 +26,14 @@
 ## v0.8.3
 
 - Sinkronisasi versi dengan FishTools Studio v0.8.3.
+
+## v0.8.1
+
+- Sinkronisasi versi dengan FishTools Studio v0.8.1.
+
+## v0.8.0
+
+- Sinkronisasi versi dengan FishTools Studio v0.8.0 dan pembaruan `tauri.properties` Android di `scripts/sync-version.js`.
 
 ## v0.7.5
 

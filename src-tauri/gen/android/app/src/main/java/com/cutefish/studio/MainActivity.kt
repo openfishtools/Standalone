@@ -3,11 +3,13 @@ package com.cutefish.studio
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -29,6 +31,8 @@ class MainActivity : TauriActivity() {
   private var activeWebView: WebView? = null
   @Volatile
   internal var pendingDeepLink: String? = null
+  @Volatile
+  internal var pendingOftsPath: String? = null
 
   private fun isSupportedDeepLink(uri: String?): Boolean {
     if (uri.isNullOrBlank()) return false
@@ -36,6 +40,108 @@ class MainActivity : TauriActivity() {
     return lower.startsWith("ofts://") ||
       lower.startsWith("fishtools://") ||
       lower.startsWith("openfishtools://")
+  }
+
+  internal fun openExternalBrowser(rawUrl: String?): Boolean {
+    val trimmed = rawUrl?.trim() ?: return false
+    val lower = trimmed.lowercase()
+    if (!(lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:"))) {
+      return false
+    }
+    return try {
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      startActivity(intent)
+      true
+    } catch (e: Exception) {
+      runOnUiThread {
+        Toast.makeText(this, "Gagal membuka browser: ${e.message}", Toast.LENGTH_SHORT).show()
+      }
+      false
+    }
+  }
+
+  private fun extractIncomingFileUri(intent: Intent?): Uri? {
+    if (intent == null) return null
+    val action = intent.action ?: ""
+    if (action == Intent.ACTION_VIEW) {
+      val data = intent.data ?: return null
+      val scheme = data.scheme?.lowercase() ?: ""
+      if (scheme == "content" || scheme == "file") return data
+    } else if (action == Intent.ACTION_SEND) {
+      val stream: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      } else {
+        @Suppress("DEPRECATION")
+        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+      }
+      if (stream != null) return stream
+    }
+    return null
+  }
+
+  private fun resolveDisplayName(uri: Uri): String {
+    if (uri.scheme == "content") {
+      try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) {
+              val name = cursor.getString(idx)
+              if (!name.isNullOrBlank()) return name
+            }
+          }
+        }
+      } catch (_: Exception) {}
+    }
+    val seg = uri.lastPathSegment?.substringAfterLast('/') ?: "project.ofts"
+    return if (seg.isBlank()) "project.ofts" else seg
+  }
+
+  private fun stageIncomingOftsUri(uri: Uri) {
+    Thread {
+      try {
+        val rawName = resolveDisplayName(uri)
+          .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+          .let { if (it.lowercase().endsWith(".ofts")) it else "$it.ofts" }
+        val inDir = File(cacheDir, "incoming")
+        inDir.mkdirs()
+        val outFile = File(inDir, "${System.currentTimeMillis()}_$rawName")
+        contentResolver.openInputStream(uri)?.use { input ->
+          outFile.outputStream().use { out ->
+            input.copyTo(out)
+          }
+        } ?: return@Thread
+        val absPath = outFile.absolutePath
+        pendingOftsPath = absPath
+        val wv = activeWebView ?: return@Thread
+        val escaped = absPath.replace("\\", "\\\\").replace("'", "\\'")
+        wv.post {
+          val curUrl = wv.url ?: ""
+          if (curUrl.contains("ofts.localhost", ignoreCase = true)) {
+            pendingOftsPath = null
+            wv.evaluateJavascript(
+              "if (window.OFTSNative && typeof window.OFTSNative.openOftsPath === 'function') { window.OFTSNative.openOftsPath('$escaped'); }",
+              null
+            )
+          }
+        }
+      } catch (_: Exception) {}
+    }.start()
+  }
+
+  private fun handleIncomingIntent(intent: Intent?) {
+    if (intent == null) return
+    val dataStr = intent.dataString
+    if (isSupportedDeepLink(dataStr)) {
+      dispatchDeepLink(dataStr)
+      return
+    }
+    val fileUri = extractIncomingFileUri(intent)
+    if (fileUri != null) {
+      stageIncomingOftsUri(fileUri)
+    }
   }
 
   private fun dispatchDeepLink(uri: String?) {
@@ -59,7 +165,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    dispatchDeepLink(intent.dataString)
+    handleIncomingIntent(intent)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,9 +177,7 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     WindowCompat.setDecorFitsSystemWindows(window, false)
     requestHighRefreshRate()
-    if (isSupportedDeepLink(intent?.dataString)) {
-      pendingDeepLink = intent?.dataString
-    }
+    handleIncomingIntent(intent)
 
     val contentView = findViewById<View>(android.R.id.content)
     contentView.setBackgroundColor(bgDark)
@@ -139,6 +243,11 @@ class MainActivity : TauriActivity() {
     }
     webView.overScrollMode = View.OVER_SCROLL_NEVER
     WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+    webView.setDownloadListener { url, _, _, _, _ ->
+      if (!url.isNullOrBlank()) {
+        openExternalBrowser(url)
+      }
+    }
     webView.addJavascriptInterface(AndroidNativeBridge(this), "AndroidNative")
   }
 
@@ -264,6 +373,18 @@ class MainActivity : TauriActivity() {
       val uri = activity.pendingDeepLink ?: return ""
       activity.pendingDeepLink = null
       return uri
+    }
+
+    @JavascriptInterface
+    fun takePendingOftsFile(): String {
+      val path = activity.pendingOftsPath ?: return ""
+      activity.pendingOftsPath = null
+      return path
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String): Boolean {
+      return activity.openExternalBrowser(url)
     }
 
     @JavascriptInterface

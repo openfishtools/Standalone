@@ -15,6 +15,7 @@
   const btnSkip = document.getElementById('btn-skip');
   const btnRetry = document.getElementById('btn-retry');
   const btnOpen = document.getElementById('btn-open');
+  const btnAppUpdate = document.getElementById('btn-app-update');
   const btnChangeStorage = document.getElementById('btn-change-storage');
   const btnUpdate = document.getElementById('btn-update');
   const btnClear = document.getElementById('btn-clear');
@@ -29,6 +30,47 @@
   const { listen } = window.__TAURI__.event;
 
   let selectedStorageDir = '';
+  let isManageView = false;
+  let cacheIsReady = false;
+  let pendingAppUpdate = null;
+
+  function compareSemver(a, b) {
+    const pa = String(a || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map(function (n) { return parseInt(n, 10) || 0; });
+    const pb = String(b || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map(function (n) { return parseInt(n, 10) || 0; });
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+      const va = pa[i] || 0;
+      const vb = pb[i] || 0;
+      if (va !== vb) return va > vb ? 1 : -1;
+    }
+    return 0;
+  }
+
+  async function openExternalUrl(url) {
+    if (!url) return false;
+    if (
+      window.AndroidNative &&
+      typeof window.AndroidNative.openExternalUrl === 'function'
+    ) {
+      try {
+        if (window.AndroidNative.openExternalUrl(url)) return true;
+      } catch (_) {}
+    }
+    try {
+      await invoke('open_external_url', { url: url });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function hideExtras() {
     storageBoxEl.classList.add('hidden');
@@ -41,11 +83,12 @@
       btnSkip,
       btnRetry,
       btnOpen,
+      btnAppUpdate,
       btnChangeStorage,
       btnUpdate,
       btnClear,
     ].forEach(function (b) {
-      b.classList.add('hidden');
+      if (b) b.classList.add('hidden');
     });
   }
 
@@ -71,8 +114,18 @@
   }
 
   let unlisten = null;
+  let skipRevealTimer = null;
+
+  function clearSkipTimer() {
+    if (skipRevealTimer) {
+      clearTimeout(skipRevealTimer);
+      skipRevealTimer = null;
+    }
+  }
 
   async function runSync(force) {
+    isManageView = false;
+    clearSkipTimer();
     hideExtras();
     setProgress(null);
     statusEl.textContent = 'Updating...';
@@ -84,15 +137,27 @@
 
     unlisten = await listen('studio-sync-progress', function (event) {
       const p = event.payload || {};
-      statusEl.textContent = 'Updating...';
+      statusEl.textContent = p.stage === 'extracting' ? 'Extracting...' : 'Updating...';
       setProgress(p.percent);
+      if (p.message || p.detail) {
+        metaEl.classList.remove('hidden');
+        metaEl.textContent = p.detail ? (p.message + ' (' + p.detail + ')') : p.message;
+      }
+      if (p.has_cache && !force && !skipRevealTimer && btnSkip.classList.contains('hidden')) {
+        cacheIsReady = true;
+        skipRevealTimer = setTimeout(function () {
+          showButton(btnSkip);
+        }, 2500);
+      }
     });
 
     try {
       const res = await invoke('prepare_studio', { force: !!force });
+      clearSkipTimer();
       setProgress(100);
       window.location.href = res.entry_url;
     } catch (err) {
+      clearSkipTimer();
       barEl.classList.remove('indeterminate');
       barEl.style.width = '0%';
       statusEl.textContent = 'Update failed';
@@ -102,6 +167,7 @@
       try {
         const info = await invoke('get_cache_info');
         if (info && info.ready) {
+          cacheIsReady = true;
           showButton(btnSkip);
         }
       } catch (_) {}
@@ -140,7 +206,46 @@
     return { renderer: renderer || 'Unknown', isWebGL2, webCodecs, isSoftware };
   }
 
+  async function checkStandaloneRelease(appVer, platform) {
+    try {
+      if (!appVer) return;
+      const resp = await fetch('https://api.github.com/repos/openfishtools/Standalone/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store',
+      });
+      if (!resp || !resp.ok) return;
+      const rel = await resp.json();
+      const latestTag = String((rel && (rel.tag_name || rel.name)) || '').trim();
+      if (!latestTag || compareSemver(latestTag, appVer) <= 0) return;
+
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      let asset = null;
+      if (platform === 'android') {
+        asset =
+          assets.find(function (a) { return a && /arm64.*\.apk$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
+      } else {
+        asset =
+          assets.find(function (a) { return a && /setup\.exe$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.msi$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.exe$/i.test(a.name || ''); });
+      }
+      pendingAppUpdate = {
+        tag: latestTag,
+        platform: platform,
+        downloadUrl: (asset && asset.browser_download_url) || rel.html_url || '',
+        releaseUrl: rel.html_url || '',
+        assetName: (asset && asset.name) || '',
+      };
+      if (isManageView && btnAppUpdate) {
+        btnAppUpdate.textContent = 'Update App (' + latestTag + ')';
+        showButton(btnAppUpdate);
+      }
+    } catch (_) {}
+  }
+
   async function showManageMode() {
+    isManageView = true;
     hideExtras();
     setProgress(100);
     statusEl.textContent = 'Studio Settings';
@@ -162,16 +267,21 @@
     }
 
     try {
+      const appInf = await invoke('app_info').catch(function () { return {}; });
+      const appVer = appInf && appInf.version ? String(appInf.version) : '';
       const cfg = await invoke('get_storage_config');
       selectedStorageDir = cfg.storage_dir || cfg.default_dir || '';
       storagePathEl.textContent = selectedStorageDir;
       storageBoxEl.classList.remove('hidden');
 
       const info = await invoke('get_cache_info');
+      cacheIsReady = Boolean(info && info.ready);
       const shortCommit = info.commit ? info.commit.slice(0, 8) : '-';
       metaEl.classList.remove('hidden');
       metaEl.textContent =
-        info.repo + ' (' + info.branch + ') • v' + (info.version || '-') + ' • ' + shortCommit;
+        'App v' + (appVer || '-') +
+        ' • Studio v' + (info.version || '-') +
+        ' (' + shortCommit + ')';
       if (info.ready) {
         showButton(btnOpen);
         showButton(btnClear);
@@ -180,6 +290,7 @@
         showButton(btnChangeStorage);
       }
       showButton(btnUpdate);
+      checkStandaloneRelease(appVer, cfg.platform || appInf.platform || 'windows');
     } catch (err) {
       metaEl.classList.remove('hidden');
       metaEl.textContent = String(err);
@@ -216,6 +327,69 @@
         metaEl.classList.remove('hidden');
         metaEl.textContent = 'Gagal mengganti folder: ' + err;
       }
+    }
+  });
+
+  if (btnAppUpdate) {
+    btnAppUpdate.addEventListener('click', async function () {
+      if (!pendingAppUpdate) return;
+      const targetUrl = pendingAppUpdate.downloadUrl || pendingAppUpdate.releaseUrl;
+      const isWinExe =
+        pendingAppUpdate.platform === 'windows' &&
+        /\.exe$/i.test(pendingAppUpdate.assetName || targetUrl);
+
+      if (!isWinExe) {
+        await openExternalUrl(targetUrl);
+        return;
+      }
+
+      btnAppUpdate.disabled = true;
+      btnAppUpdate.textContent = 'Downloading 0%';
+      setProgress(2);
+
+      let unlistenApp = null;
+      try {
+        unlistenApp = await listen('app-update-progress', function (ev) {
+          const p = (ev && ev.payload) || {};
+          if (typeof p.percent === 'number' && isFinite(p.percent)) {
+            setProgress(p.percent);
+            btnAppUpdate.textContent = 'Downloading ' + Math.round(p.percent) + '%';
+          }
+        });
+        const savedPath = await invoke('download_app_update', {
+          url: targetUrl,
+          fileName: pendingAppUpdate.assetName || null,
+        });
+        if (unlistenApp) unlistenApp();
+        setProgress(100);
+        btnAppUpdate.textContent = 'Installing...';
+        await invoke('launch_installer', { path: savedPath });
+      } catch (_) {
+        if (unlistenApp) {
+          try { unlistenApp(); } catch (_) {}
+        }
+        await openExternalUrl(targetUrl);
+      } finally {
+        btnAppUpdate.disabled = false;
+        btnAppUpdate.textContent = 'Update App (' + pendingAppUpdate.tag + ')';
+      }
+    });
+  }
+
+  window.__OFTS_HANDLE_BACK__ = function () {
+    if (isManageView && cacheIsReady) {
+      openCachedStudio();
+      return;
+    }
+    if (window.AndroidNative && typeof window.AndroidNative.exitApp === 'function') {
+      window.AndroidNative.exitApp();
+    }
+  };
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && isManageView && cacheIsReady) {
+      e.preventDefault();
+      openCachedStudio();
     }
   });
 

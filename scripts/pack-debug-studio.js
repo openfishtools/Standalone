@@ -23,6 +23,8 @@ const ALLOWED_ROOT_FILES = new Set([
   'manifest.webmanifest',
   'version.json',
   'sw.js',
+  'CHANGELOG.md',
+  'LICENSE',
 ]);
 
 if (!fs.existsSync(path.join(STUDIO_DIR, 'index.html'))) {

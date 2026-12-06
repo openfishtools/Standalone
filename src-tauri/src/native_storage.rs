@@ -73,6 +73,21 @@ fn ensure_storage_layout(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp_path = path.with_file_name(format!("{}.tmp", file_name));
+    if fs::write(&tmp_path, data).is_ok() {
+        if fs::rename(&tmp_path, path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+    fs::write(path, data).map_err(|e| format!("Failed writing {:?}: {}", path, e))
+}
+
 fn sanitize_id(raw: &str) -> Result<String, String> {
     let clean: String = raw
         .chars()
@@ -314,7 +329,22 @@ pub async fn storage_save_settings(app: AppHandle, json: String) -> Result<(), S
         let root = get_active_storage_dir(&app);
         ensure_storage_layout(&root)?;
         let path = root.join("settings").join("settings.json");
-        fs::write(&path, json).map_err(|e| format!("Failed writing settings: {}", e))
+        atomic_write_bytes(&path, json.as_bytes())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[tauri::command]
+pub async fn storage_clear_settings(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = get_active_storage_dir(&app)
+            .join("settings")
+            .join("settings.json");
+        if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -371,7 +401,7 @@ pub async fn storage_save_project(app: AppHandle, id: String, json: String) -> R
         let root = get_active_storage_dir(&app);
         ensure_storage_layout(&root)?;
         let path = root.join("projects").join(format!("{}.json", clean));
-        fs::write(&path, json).map_err(|e| format!("Failed writing project {}: {}", clean, e))
+        atomic_write_bytes(&path, json.as_bytes())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
@@ -416,7 +446,7 @@ pub async fn storage_save_media_meta(app: AppHandle, id: String, json: String) -
         let root = get_active_storage_dir(&app);
         ensure_storage_layout(&root)?;
         let path = root.join("media").join(format!("{}.meta.json", clean));
-        fs::write(&path, json).map_err(|e| format!("Failed writing media meta {}: {}", clean, e))
+        atomic_write_bytes(&path, json.as_bytes())
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?

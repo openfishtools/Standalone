@@ -8,7 +8,7 @@ Aplikasi native standalone untuk **FishTools Studio** (Windows & Android) berbas
 - **Debug Build dengan Studio Lokal + Perf HUD**: Build debug otomatis menyertakan folder `../Studio` lokal serta overlay FPS/frame-time/VRAM-disk cache.
 - **Native Local Disk Storage**: Project dan media disimpan langsung di penyimpanan disk lokal (bebas batas kuota IndexedDB WebView), plus 2-tier preview cache (Hot VRAM + Cold disk cache di `app_cache_dir/preview-cache/`).
 - **Native Streaming Export & Native FFmpeg**: Streaming export langsung ke disk dan dukungan FFmpeg native (Windows `ffmpeg.exe` & Android `ffmpeg-kit-min-gpl` JNI).
-- **Integrasi OS**: Deep-link (`ofts://`, `fishtools://`, `openfishtools://`), asosiasi file `.ofts`, `Ctrl+S` direct overwrite, dan `Ctrl+Shift+U` untuk pengelola cache/storage/GPU.
+- **Integrasi OS & Pembaruan Aplikasi**: Deep-link (`ofts://`, `fishtools://`, `openfishtools://`), asosiasi file `.ofts` (Windows & Android), `Ctrl+S` direct overwrite, pengelola runtime/cache/storage melalui menu Settings (`Runtime & Cache` atau `Ctrl+Shift+U`), serta pengecekan update aplikasi dari GitHub Releases (unduh dan jalankan installer langsung di Windows, atau unduh APK melalui browser sistem di Android).
 
 ## Prasyarat Build
 
