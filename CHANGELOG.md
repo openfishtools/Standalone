@@ -9,6 +9,7 @@
 - Peningkatan layar `Studio Settings` (`?manage=1`) dan loader startup: menampilkan detail progres sinkronisasi, opsi lewati ke cache offline saat jaringan lambat, serta tombol update aplikasi Standalone.
 - Penulisan atomik untuk file project, metadata media, dan pengaturan lokal di `native_storage.rs`, pembersihan `settings.json` saat Factory Reset, serta dukungan pembukaan file `.ofts` dari intent `content://` di Android.
 - Sinkronisasi `Cargo.lock` di `scripts/sync-version.js` dan perbaikan ekstraksi `CHANGELOG.md` lintas akhir baris (CRLF/LF) pada workflow rilis.
+- Dukungan penuh build dan rilis **macOS Universal** (`aarch64` Apple Silicon & `x86_64` Intel `.dmg`): penambahan target bundle `dmg`/`app`, skema deep-link `Info.plist`, handler Finder/URL `RunEvent::Opened`, pembacaan kapasitas disk via `df`, auto-download static FFmpeg macOS (`arm64` & `x86_64`), pengunduh & pembuka `.dmg` otomatis di update checker, serta job `build-macos` di GitHub Actions.
 - Otomatisasi sinkronisasi versi ke Studio pada script build/dev dan perbaikan checkout tag pada workflow rilis GitHub Actions.
 
 ## v0.8.8

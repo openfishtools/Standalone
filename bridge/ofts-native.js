@@ -10,7 +10,8 @@
   const { listen } = window.__TAURI__.event;
 
   const isAndroidUA = /Android/i.test(navigator.userAgent || '');
-  let detectedPlatform = isAndroidUA ? 'android' : 'windows';
+  const isMacUA = /Macintosh|Mac OS X/i.test(navigator.userAgent || '');
+  let detectedPlatform = isAndroidUA ? 'android' : (isMacUA ? 'macos' : 'windows');
   invoke('app_info')
     .then(function (info) {
       if (info && info.platform) {
@@ -85,6 +86,7 @@
       flac: 'audio/flac',
       glb: 'model/gltf-binary',
       apk: 'application/vnd.android.package-archive',
+      dmg: 'application/x-apple-diskimage',
       zip: 'application/zip',
       json: 'application/json',
       ofts: 'application/octet-stream',
@@ -1137,9 +1139,13 @@
       const releaseUrl = updateData.releaseUrl || downloadUrl;
       const assetName = updateData.assetName || '';
       const assetSize = updateData.assetSize || 0;
-      const canDirectInstall =
+      const isWinExe =
         detectedPlatform === 'windows' &&
         Boolean(downloadUrl && /\.exe$/i.test(assetName || downloadUrl));
+      const isMacDmg =
+        detectedPlatform === 'macos' &&
+        Boolean(downloadUrl && /\.dmg$/i.test(assetName || downloadUrl));
+      const canDirectInstall = isWinExe || isMacDmg;
 
       const isNarrow = window.innerWidth <= 600;
       const bar = document.createElement('div');
@@ -1168,7 +1174,12 @@
       const subRow = document.createElement('div');
       subRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted, #b4c49c);';
 
-      const platLabel = detectedPlatform === 'android' ? 'Android APK' : 'Windows Installer';
+      const platLabel =
+        detectedPlatform === 'android'
+          ? 'Android APK'
+          : detectedPlatform === 'macos'
+          ? 'macOS Universal DMG'
+          : 'Windows Installer';
       const sizeStr = formatSizeMb(assetSize);
       const metaSpan = document.createElement('span');
       metaSpan.textContent = sizeStr ? (platLabel + ' - ' + sizeStr) : platLabel;
@@ -1248,7 +1259,7 @@
         if (downloadedInstallerPath) {
           isBusy = true;
           btn.disabled = true;
-          btn.textContent = 'Installing...';
+          btn.textContent = isMacDmg ? 'Opening...' : 'Installing...';
           try {
             await invoke('launch_installer', { path: downloadedInstallerPath });
           } catch (_) {
@@ -1256,7 +1267,7 @@
           } finally {
             isBusy = false;
             btn.disabled = false;
-            btn.textContent = 'Install Now';
+            btn.textContent = isMacDmg ? 'Open DMG' : 'Install Now';
           }
           return;
         }
@@ -1298,14 +1309,16 @@
           cleanupListener();
           downloadedInstallerPath = savedPath;
           progressFill.style.width = '100%';
-          btn.textContent = 'Installing...';
-          metaSpan.textContent = 'Installer ready - launching setup...';
+          btn.textContent = isMacDmg ? 'Opening...' : 'Installing...';
+          metaSpan.textContent = isMacDmg
+            ? 'DMG mounted - drag app to Applications'
+            : 'Installer ready - launching setup...';
 
           await invoke('launch_installer', { path: savedPath });
           isBusy = false;
           btn.disabled = false;
           btn.style.opacity = '1';
-          btn.textContent = 'Install Now';
+          btn.textContent = isMacDmg ? 'Open DMG' : 'Install Now';
         } catch (err) {
           cleanupListener();
           console.warn('[OFTSNative] Direct update download failed, falling back to browser:', err);
@@ -1349,6 +1362,10 @@
         asset =
           assets.find(function (a) { return a && /arm64.*\.apk$/i.test(a.name || ''); }) ||
           assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
+      } else if (detectedPlatform === 'macos') {
+        asset =
+          assets.find(function (a) { return a && /universal.*\.dmg$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.dmg$/i.test(a.name || ''); });
       } else {
         asset =
           assets.find(function (a) { return a && /setup\.exe$/i.test(a.name || ''); }) ||
@@ -1433,7 +1450,12 @@
       invoke('app_info')
         .then(function (inf) {
           if (inf && inf.version) {
-            const pName = inf.platform === 'android' ? 'Android' : 'Desktop';
+            const pName =
+              inf.platform === 'android'
+                ? 'Android'
+                : inf.platform === 'macos'
+                ? 'macOS'
+                : 'Windows';
             appVal.textContent = 'v' + inf.version + ' (' + pName + ')';
           }
         })

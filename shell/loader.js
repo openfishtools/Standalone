@@ -224,6 +224,10 @@
         asset =
           assets.find(function (a) { return a && /arm64.*\.apk$/i.test(a.name || ''); }) ||
           assets.find(function (a) { return a && /\.apk$/i.test(a.name || ''); });
+      } else if (platform === 'macos') {
+        asset =
+          assets.find(function (a) { return a && /universal.*\.dmg$/i.test(a.name || ''); }) ||
+          assets.find(function (a) { return a && /\.dmg$/i.test(a.name || ''); });
       } else {
         asset =
           assets.find(function (a) { return a && /setup\.exe$/i.test(a.name || ''); }) ||
@@ -337,8 +341,11 @@
       const isWinExe =
         pendingAppUpdate.platform === 'windows' &&
         /\.exe$/i.test(pendingAppUpdate.assetName || targetUrl);
+      const isMacDmg =
+        pendingAppUpdate.platform === 'macos' &&
+        /\.dmg$/i.test(pendingAppUpdate.assetName || targetUrl);
 
-      if (!isWinExe) {
+      if (!isWinExe && !isMacDmg) {
         await openExternalUrl(targetUrl);
         return;
       }
@@ -362,7 +369,7 @@
         });
         if (unlistenApp) unlistenApp();
         setProgress(100);
-        btnAppUpdate.textContent = 'Installing...';
+        btnAppUpdate.textContent = isMacDmg ? 'Opening DMG...' : 'Installing...';
         await invoke('launch_installer', { path: savedPath });
       } catch (_) {
         if (unlistenApp) {

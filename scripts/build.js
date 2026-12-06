@@ -8,15 +8,16 @@ const ROOT = path.resolve(__dirname, '..');
 const SRC_TAURI = path.join(ROOT, 'src-tauri');
 const BUILD_ROOT = path.join(SRC_TAURI, 'build');
 
-const platform = (process.argv[2] || 'win').toLowerCase(); // win | android
+const defaultPlat = process.platform === 'darwin' ? 'mac' : 'win';
+const platform = (process.argv[2] || defaultPlat).toLowerCase(); // win | mac | android
 const mode = (process.argv[3] || 'release').toLowerCase(); // debug | release
 
-if (!['win', 'android'].includes(platform)) {
-  console.error('Usage: node scripts/build.js <win|android> <debug|release>');
+if (!['win', 'mac', 'android'].includes(platform)) {
+  console.error('Usage: node scripts/build.js <win|mac|android> <debug|release>');
   process.exit(1);
 }
 if (!['debug', 'release'].includes(mode)) {
-  console.error('Usage: node scripts/build.js <win|android> <debug|release>');
+  console.error('Usage: node scripts/build.js <win|mac|android> <debug|release>');
   process.exit(1);
 }
 
@@ -25,11 +26,14 @@ fs.mkdirSync(outDir, { recursive: true });
 
 function buildEnv() {
   const env = Object.assign({}, process.env);
-  const userProfile = env.USERPROFILE || '';
+  const homeDir = env.HOME || env.USERPROFILE || '';
   const localAppData = env.LOCALAPPDATA || '';
-  const cargoBin = path.join(userProfile, '.cargo', 'bin');
+  const cargoBin = path.join(homeDir, '.cargo', 'bin');
   const jdkDir = 'C:\\Program Files\\Microsoft\\jdk-17.0.21.102-hotspot';
-  const androidSdk = path.join(localAppData, 'Android', 'Sdk');
+  const androidSdk =
+    process.platform === 'darwin'
+      ? path.join(homeDir, 'Library', 'Android', 'sdk')
+      : path.join(localAppData, 'Android', 'Sdk');
   const ndkDir = path.join(androidSdk, 'ndk', '27.2.12479018');
 
   if (!env.JAVA_HOME && fs.existsSync(jdkDir)) env.JAVA_HOME = jdkDir;
@@ -97,7 +101,7 @@ if (platform === 'win') {
       produced.push(dest);
     }
   } else {
-    run('npx', ['tauri', 'build']);
+    run('npx', ['tauri', 'build', '--bundles', 'nsis']);
     const exe = path.join(SRC_TAURI, 'target', 'release', 'openfishtools-standalone.exe');
     if (fs.existsSync(exe)) {
       const dest = path.join(outDir, path.basename(exe));
@@ -106,6 +110,39 @@ if (platform === 'win') {
     }
     const nsisDir = path.join(SRC_TAURI, 'target', 'release', 'bundle', 'nsis');
     produced.push(...copyFilesMatching(nsisDir, '.exe', outDir));
+  }
+} else if (platform === 'mac') {
+  if (mode === 'debug') {
+    run('npx', ['tauri', 'build', '--debug', '--no-bundle']);
+    const bin = path.join(SRC_TAURI, 'target', 'debug', 'openfishtools-standalone');
+    if (fs.existsSync(bin)) {
+      const dest = path.join(outDir, path.basename(bin));
+      fs.copyFileSync(bin, dest);
+      fs.chmodSync(dest, 0o755);
+      produced.push(dest);
+    }
+  } else {
+    let useUniversal = process.env.MAC_UNIVERSAL === '1';
+    if (!useUniversal) {
+      const targetsOut = spawnSync('rustup', ['target', 'list', '--installed'], {
+        encoding: 'utf8',
+        shell: true,
+        env: buildEnv(),
+      });
+      const installed = (targetsOut && targetsOut.stdout) || '';
+      if (installed.includes('aarch64-apple-darwin') && installed.includes('x86_64-apple-darwin')) {
+        useUniversal = true;
+      }
+    }
+    const tauriArgs = ['tauri', 'build', '--bundles', 'app,dmg'];
+    if (useUniversal) {
+      tauriArgs.push('--target', 'universal-apple-darwin');
+    }
+    run('npx', tauriArgs);
+    const dmgDir = useUniversal
+      ? path.join(SRC_TAURI, 'target', 'universal-apple-darwin', 'release', 'bundle', 'dmg')
+      : path.join(SRC_TAURI, 'target', 'release', 'bundle', 'dmg');
+    produced.push(...copyFilesMatching(dmgDir, '.dmg', outDir));
   }
 } else if (platform === 'android') {
   const args = ['tauri', 'android', 'build', '--apk', '--target', 'aarch64'];

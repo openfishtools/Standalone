@@ -103,7 +103,7 @@ pub fn studio_entry_url() -> &'static str {
     }
     #[cfg(not(any(windows, target_os = "android")))]
     {
-        "ofts://localhost/index.html"
+        "ofts://ofts.localhost/index.html"
     }
 }
 

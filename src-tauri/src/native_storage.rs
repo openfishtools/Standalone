@@ -157,7 +157,38 @@ fn query_disk_space(path: &Path) -> (u64, u64) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn query_disk_space(path: &Path) -> (u64, u64) {
+    let mut target = path.to_path_buf();
+    while !target.exists() {
+        if !target.pop() {
+            break;
+        }
+    }
+    let out = std::process::Command::new("df")
+        .arg("-Pk")
+        .arg(&target)
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            let text = String::from_utf8_lossy(&o.stdout);
+            if let Some(line) = text.lines().nth(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 4 {
+                    let total_kb = cols[1].parse::<u64>().unwrap_or(0);
+                    let avail_kb = cols[3].parse::<u64>().unwrap_or(0);
+                    return (
+                        avail_kb.saturating_mul(1024),
+                        total_kb.saturating_mul(1024),
+                    );
+                }
+            }
+        }
+    }
+    (0, 0)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn query_disk_space(_path: &Path) -> (u64, u64) {
     (0, 0)
 }
@@ -811,6 +842,14 @@ mod tests {
     #[test]
     fn test_query_disk_space_windows() {
         let (free, total) = query_disk_space(Path::new("C:\\"));
+        assert!(total > 0);
+        assert!(free <= total);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_query_disk_space_macos() {
+        let (free, total) = query_disk_space(Path::new("/"));
         assert!(total > 0);
         assert!(free <= total);
     }

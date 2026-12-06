@@ -68,6 +68,66 @@ jobs:
           path: |
             src-tauri/build/release/win/*.exe
 
+  build-macos:
+    name: Build macOS (Universal)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust + macOS Universal Targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Sync Version Metadata
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/sync-version.js
+
+      - name: Run Rust Tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build macOS Release DMG
+        env:
+          SKIP_VERSION_SYNC: '1'
+          MAC_UNIVERSAL: '1'
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          npm run build:mac
+          TAG_NAME="${{ inputs.tag || github.ref_name }}"
+          TAG_NAME="${TAG_NAME#v}"
+          for f in src-tauri/build/release/mac/*.dmg; do
+            if [ -f "$f" ]; then
+              mv "$f" "src-tauri/build/release/mac/FishTools-Studio-${TAG_NAME}-macos-universal.dmg"
+              break
+            fi
+          done
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            src-tauri/build/release/mac/*.dmg
+
   build-android:
     name: Build Android (arm64-v8a)
     runs-on: ubuntu-latest
@@ -150,7 +210,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-macos, build-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     steps:

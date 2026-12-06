@@ -5,6 +5,7 @@
 *.png binary
 *.ico binary
 *.icns binary
+*.dmg binary
 *.zip binary
 *.jks binary
 *.keystore binary

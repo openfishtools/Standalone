@@ -407,10 +407,28 @@ fn launch_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
         return Ok(());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let is_dmg = canon_file
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("dmg"))
+            .unwrap_or(false);
+        if !is_dmg {
+            return Err("Expected .dmg disk image on macOS".to_string());
+        }
+        std::process::Command::new("open")
+            .arg(&canon_file)
+            .spawn()
+            .map_err(|e| format!("Failed opening DMG: {}", e))?;
+        let _ = app;
+        return Ok(());
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, canon_file);
-        Err("Direct installer launch is only supported on Windows".to_string())
+        Err("Direct installer launch is only supported on Windows and macOS".to_string())
     }
 }
 
@@ -493,7 +511,7 @@ pub fn run() {
                 let _ = win.unminimize();
                 let _ = win.set_focus();
                 if let Ok(url) = win.url() {
-                    if url.host_str() == Some("tauri.localhost") {
+                    if url.host_str() == Some("tauri.localhost") || url.scheme() == "tauri" {
                         on_splash = true;
                     }
                 }
@@ -523,7 +541,7 @@ pub fn run() {
         }));
     }
 
-    builder
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             native_storage::clear_preview_cache_on_startup(app.handle());
@@ -589,6 +607,57 @@ pub fn run() {
             native_ffmpeg::ffmpeg_unlink,
             native_ffmpeg::ffmpeg_run_desktop,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = event {
+            let mut on_splash = false;
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+                if let Ok(u) = win.url() {
+                    if u.host_str() == Some("tauri.localhost") || u.scheme() == "tauri" {
+                        on_splash = true;
+                    }
+                }
+            }
+            for url in urls {
+                let scheme = url.scheme().to_ascii_lowercase();
+                if scheme == "file" {
+                    if let Ok(path) = url.to_file_path() {
+                        let p_str = path.to_string_lossy().into_owned();
+                        if p_str.to_ascii_lowercase().ends_with(".ofts") {
+                            if on_splash {
+                                if let Some(state) = app_handle.try_state::<LaunchFile>() {
+                                    if let Ok(mut guard) = state.0.lock() {
+                                        *guard = Some(p_str);
+                                    }
+                                }
+                            } else {
+                                let _ = app_handle.emit("ofts-open-file", p_str);
+                            }
+                        }
+                    }
+                } else if scheme == "ofts"
+                    || scheme == "fishtools"
+                    || scheme == "openfishtools"
+                {
+                    let uri = url.to_string();
+                    if on_splash {
+                        if let Some(state) = app_handle.try_state::<LaunchDeepLink>() {
+                            if let Ok(mut guard) = state.0.lock() {
+                                *guard = Some(uri);
+                            }
+                        }
+                    } else {
+                        let _ = app_handle.emit("ofts-open-deeplink", uri);
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }

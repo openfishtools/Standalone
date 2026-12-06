@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "tauri dev",
     "tauri": "tauri",
-    "build": "node scripts/build.js win release",
+    "build": "node scripts/build.js",
     "build:win": "node scripts/build.js win release",
     "build:win:debug": "node scripts/build.js win debug",
+    "build:mac": "node scripts/build.js mac release",
+    "build:mac:debug": "node scripts/build.js mac debug",
     "build:android": "node scripts/build.js android release",
     "build:android:debug": "node scripts/build.js android debug",
     "sync:version": "node scripts/sync-version.js",
