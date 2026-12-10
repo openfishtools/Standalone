@@ -794,6 +794,18 @@ pub async fn preview_cache_clear(app: AppHandle) -> Result<(), String> {
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+fn sniff_preview_cache_mime(bytes: &[u8]) -> &'static str {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        "image/jpeg"
+    } else if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        "image/png"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/webp"
+    }
+}
+
 pub fn handle_preview_cache_request(app: &AppHandle, raw_key: &str) -> Response<Vec<u8>> {
     let decoded = percent_decode_str(raw_key).decode_utf8_lossy().into_owned();
     let clean = match sanitize_id(decoded.trim_end_matches(".webp")) {
@@ -813,13 +825,16 @@ pub fn handle_preview_cache_request(app: &AppHandle, raw_key: &str) -> Response<
     };
     let path = dir.join(format!("{}.webp", clean));
     match fs::read(&path) {
-        Ok(bytes) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "image/webp")
-            .header(header::CACHE_CONTROL, "no-store")
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(bytes)
-            .unwrap_or_else(|_| Response::new(Vec::new())),
+        Ok(bytes) => {
+            let mime = sniff_preview_cache_mime(&bytes);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(bytes)
+                .unwrap_or_else(|_| Response::new(Vec::new()))
+        }
         Err(_) => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(b"Not Found".to_vec())
@@ -836,6 +851,13 @@ mod tests {
         assert_eq!(sanitize_id("prj_123-abc").unwrap(), "prj_123-abc");
         assert!(sanitize_id("../etc/passwd").is_err());
         assert!(sanitize_id("").is_err());
+    }
+
+    #[test]
+    fn test_sniff_preview_cache_mime() {
+        assert_eq!(sniff_preview_cache_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(sniff_preview_cache_mime(b"\x89PNG\r\n\x1a\nrest"), "image/png");
+        assert_eq!(sniff_preview_cache_mime(b"RIFF\x00\x00\x00\x00WEBP"), "image/webp");
     }
 
     #[cfg(windows)]
