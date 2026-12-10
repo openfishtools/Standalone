@@ -1,5 +1,6 @@
 mod native_ffmpeg;
 mod native_io;
+mod native_mcp;
 mod native_storage;
 mod studio_cache;
 
@@ -545,6 +546,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             native_storage::clear_preview_cache_on_startup(app.handle());
+            native_mcp::start_server(app.handle().clone());
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("ofts", |ctx, req, responder| {
@@ -557,6 +559,7 @@ pub fn run() {
         .manage(launch_file)
         .manage(launch_deeplink)
         .manage(native_io::StreamHandles::default())
+        .manage(native_mcp::McpState::new())
         .invoke_handler(tauri::generate_handler![
             take_launch_file,
             take_launch_deeplink,
@@ -606,6 +609,10 @@ pub fn run() {
             native_ffmpeg::ffmpeg_read_file,
             native_ffmpeg::ffmpeg_unlink,
             native_ffmpeg::ffmpeg_run_desktop,
+            native_mcp::mcp_get_status,
+            native_mcp::mcp_register_session,
+            native_mcp::mcp_submit_result,
+            native_mcp::mcp_save_export,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

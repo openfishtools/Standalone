@@ -1507,6 +1507,81 @@
     }
   });
 
+  // =========================================================================
+  // Native Tauri MCP Transport (Desktop Loopback Server <-> Studio MCP Bridge)
+  // =========================================================================
+  function mountNativeMcpTransport() {
+    if (!window.FishMCPBridge || typeof window.FishMCPBridge.registerTransport !== 'function') {
+      return;
+    }
+    invoke('mcp_get_status')
+      .then(function (status) {
+        if (!status || !status.enabled || !status.running || !status.endpointUrl) return;
+        const transport = {
+          name: 'tauri-native',
+          endpointUrl: status.endpointUrl,
+          onCommand: null,
+          onStateChange: null,
+          _unlisten: null,
+          connect: function (meta) {
+            const self = this;
+            invoke('mcp_register_session', { meta: meta }).catch(function () {});
+            listen('mcp-request', function (ev) {
+              if (self.onCommand && ev && ev.payload) {
+                self.onCommand(ev.payload);
+              }
+            })
+              .then(function (unlistenFn) {
+                self._unlisten = unlistenFn;
+                if (self.onStateChange) self.onStateChange('connected');
+              })
+              .catch(function () {
+                if (self.onStateChange) self.onStateChange('disconnected');
+              });
+          },
+          sendHello: function (meta) {
+            invoke('mcp_register_session', { meta: meta }).catch(function () {});
+          },
+          sendResult: function (payload) {
+            return invoke('mcp_submit_result', {
+              reqId: payload.reqId,
+              ok: Boolean(payload.ok),
+              data: payload.data !== undefined ? payload.data : null,
+              error: payload.error ? String(payload.error) : null,
+            }).catch(function (err) {
+              console.warn('[NativeMCP] Failed to submit RPC result:', err);
+            });
+          },
+          saveExport: async function (blob, filename, outputPath) {
+            const buf = await blob.arrayBuffer();
+            const bytes = Array.from(new Uint8Array(buf));
+            return await invoke('mcp_save_export', {
+              filename: filename || 'studio_export.png',
+              outputPath: outputPath || null,
+              bytes: bytes,
+            });
+          },
+          disconnect: function () {
+            if (typeof this._unlisten === 'function') {
+              try {
+                this._unlisten();
+              } catch (_) {}
+              this._unlisten = null;
+            }
+            if (this.onStateChange) this.onStateChange('disconnected');
+          },
+        };
+        window.FishMCPBridge.registerTransport(transport);
+      })
+      .catch(function () {});
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mountNativeMcpTransport, { once: true });
+  } else {
+    mountNativeMcpTransport();
+  }
+
   // Auto-check once on Dashboard startup (non-blocking, silent when offline)
   if (typeof window !== 'undefined' && /\/(index\.html)?$/i.test(window.location.pathname || '')) {
     setTimeout(function () { checkAppUpdate(false); }, 3000);

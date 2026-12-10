@@ -41,6 +41,7 @@ fn debug_zip_tag(bytes: &[u8]) -> String {
 }
 
 const ALLOWED_DIRS: &[&str] = &[
+    ".agents/skills/",
     "assets/",
     "css/",
     "effects/",
@@ -48,6 +49,7 @@ const ALLOWED_DIRS: &[&str] = &[
     "extension-builder/",
     "fticons/",
     "js/",
+    "mcp/skills/",
     "vendor/",
 ];
 
@@ -134,6 +136,10 @@ pub fn is_allowed_studio_path(rel: &str) -> bool {
         || rel.contains('\0')
     {
         return false;
+    }
+
+    if rel == "mcp/manifest.json" {
+        return true;
     }
 
     for prefix in ALLOWED_DIRS {
@@ -733,6 +739,16 @@ pub async fn prepare_studio(app: AppHandle, force: bool) -> Result<PrepareResult
     })
 }
 
+pub fn active_studio_dir(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(local_dir) = debug_local_studio_dir() {
+            return Some(local_dir);
+        }
+    }
+    cache_root(app).ok().map(|r| r.join("current"))
+}
+
 pub fn get_cache_info(app: &AppHandle) -> CacheInfo {
     let root = match cache_root(app) {
         Ok(r) => r,
@@ -957,6 +973,10 @@ mod tests {
         assert!(is_allowed_studio_path("version.json"));
         assert!(is_allowed_studio_path("js/app/main.js"));
         assert!(is_allowed_studio_path("effects/effects.wasm"));
+        assert!(is_allowed_studio_path("mcp/manifest.json"));
+        assert!(is_allowed_studio_path("mcp/skills/jedag-jedug-3d/SKILL.md"));
+        assert!(is_allowed_studio_path(".agents/skills/jedag-jedug-3d/SKILL.md"));
+        assert!(!is_allowed_studio_path("mcp/protocol.js"));
         assert!(!is_allowed_studio_path("../secret.txt"));
         assert!(!is_allowed_studio_path("js\\app.js"));
         assert!(!is_allowed_studio_path(".git/config"));

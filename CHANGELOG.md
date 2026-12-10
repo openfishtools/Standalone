@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.3
+
+- Menambahkan server MCP native loopback khusus desktop (Windows & macOS) beserta bridge Tauri untuk integrasi klien AI.
+- Menambahkan sinkronisasi cache untuk `mcp/manifest.json` dan `mcp/skills/` dari repo Studio.
+- Sinkronisasi versi dengan FishTools Studio v0.9.3.
+
 ## v0.9.2
 
 - Sinkronisasi versi dengan FishTools Studio v0.9.2.
