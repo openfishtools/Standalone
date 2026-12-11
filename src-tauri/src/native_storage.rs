@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use tauri::http::{header, Request, Response, StatusCode};
+use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{AppHandle, Manager};
 #[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
@@ -669,6 +669,19 @@ pub fn handle_local_media_request(
         }
     }
 
+    if req.method() == Method::HEAD {
+        if let Ok(meta) = fs::metadata(&bin_path) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, &mime)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, meta.len().to_string())
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+    }
+
     if let Some(range_hdr) = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if let Some(spec) = range_hdr.strip_prefix("bytes=") {
             if let Ok(mut f) = File::open(&bin_path) {
@@ -717,6 +730,7 @@ pub fn handle_local_media_request(
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, &mime)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, bytes.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(bytes)
             .unwrap_or_else(|_| Response::new(Vec::new())),

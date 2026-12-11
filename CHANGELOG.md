@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.4
+
+- Menambahkan deteksi magic-bytes MIME (`JPEG`/`PNG`/`WebP`) untuk endpoint `/preview-cache/`.
+- Menambahkan header `Content-Length` dan dukungan `HEAD` pada endpoint `/local-media/` untuk respons playback audio/video yang lebih cepat di WKWebView.
+- Sinkronisasi versi dengan FishTools Studio v0.9.4.
+
 ## v0.9.3
 
 - Menambahkan server MCP native loopback khusus desktop (Windows & macOS) beserta bridge Tauri untuk integrasi klien AI.
