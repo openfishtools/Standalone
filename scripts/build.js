@@ -80,9 +80,9 @@ for (const entry of fs.readdirSync(outDir)) {
   fs.rmSync(path.join(outDir, entry), { recursive: true, force: true });
 }
 
-// Always sync Standalone version to Studio automatically before building
+// Sync Standalone native manifests (Cargo.toml, tauri.conf.json, Android) from package.json
 if (process.env.SKIP_VERSION_SYNC !== '1') {
-  run('node', [path.join('scripts', 'sync-version.js'), '--allow-fallback']);
+  run('node', [path.join('scripts', 'sync-version.js')]);
 }
 
 if (mode === 'debug') {

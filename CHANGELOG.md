@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.0
+
+- **Independent Versioning (`v1.0.0`)**: FishTools Studio Standalone kini memiliki siklus versi independen terpisah dari runtime web `openfishtools/Studio` (tidak lagi auto-overwrite mengikuti versi Studio).
+- **MCP Media Pool & Loopback HTTP Endpoints (`native_mcp.rs`)**:
+  - Menambahkan endpoint loopback `GET` / `HEAD /local-media/<mediaId>` (dengan dukungan `?thumb=1`, `Range` `206 Partial Content`, `Content-Type`, dan `X-Media-File-Path`) serta `GET /media`.
+  - Menambahkan resource MCP `studio://project/media` (plus alias `studio://project/current/media` dan `studio://project/current/layers`).
+  - Dukungan respons gambar multimodal inline untuk tool `get_media` serta sinkronisasi `mcp-manifest-fallback.json` (`list_media`, `get_media`, `studio://project/media`).
+
 ## v0.9.6
 
 - Memperbarui fallback manifest MCP (`mcp-manifest-fallback.json`) dan prompt/unit test `native_mcp.rs` untuk dukungan `scope` (`all`/`timeline`/`layer`) serta named/colored markers pada `manage_beatmarks` dan `get_project_state`.

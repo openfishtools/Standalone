@@ -1430,8 +1430,10 @@
     }
 
     // Inject Standalone App version + Check Update + Runtime & Cache actions inside Dashboard Settings modal
+    // (skipped when Studio's built-in FishStandaloneDetector already manages the Standalone version block)
     const infoGroup = document.querySelector('#modal-settings .settings-group-info');
-    if (infoGroup && !document.getElementById('ofts-native-settings-rows')) {
+    const studioManagesStandaloneInfo = Boolean(document.getElementById('settings-standalone-version-row'));
+    if (infoGroup && !studioManagesStandaloneInfo && !document.getElementById('ofts-native-settings-rows')) {
       const wrap = document.createElement('div');
       wrap.id = 'ofts-native-settings-rows';
       wrap.style.cssText = 'display:contents;';

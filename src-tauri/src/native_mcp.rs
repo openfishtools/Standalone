@@ -4,17 +4,20 @@
 //! - Android/mobile: compiles cleanly as a no-op stub (enabled = false)
 //! - Dynamically reads mcp/manifest.json and .agents/skills/*/SKILL.md from the active Studio cache
 
+#[allow(unused_imports)]
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
 #[cfg(desktop)]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 #[cfg(desktop)]
 use std::net::{TcpListener, TcpStream};
 #[cfg(desktop)]
@@ -357,8 +360,198 @@ fn is_allowed_export_ext(path: &Path) -> bool {
         .unwrap_or_default();
     matches!(
         ext.as_str(),
-        ".png" | ".mp4" | ".webm" | ".mov" | ".zip" | ".ofts"
+        ".png" | ".jpg" | ".jpeg" | ".webp" | ".mp4" | ".webm" | ".mov" | ".mp3" | ".wav" | ".zip" | ".ofts"
     )
+}
+
+#[allow(dead_code)]
+fn sanitize_media_id(raw: &str) -> Result<String, String> {
+    let decoded = percent_decode_str(raw.trim()).decode_utf8_lossy().into_owned();
+    let trimmed = decoded.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return Err("Invalid media ID".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[allow(dead_code)]
+fn parse_query_param(raw_target: &str, key: &str) -> Option<String> {
+    let (_, query) = raw_target.split_once('?')?;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        if k == key {
+            return Some(percent_decode_str(v).decode_utf8_lossy().into_owned());
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+fn sniff_media_mime(bytes: &[u8]) -> &'static str {
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        "image/png"
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.len() >= 4 && &bytes[0..4] == b"GIF8" {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        "audio/wav"
+    } else if bytes.len() >= 3 && &bytes[0..3] == b"ID3" {
+        "audio/mpeg"
+    } else if bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0 {
+        "audio/mpeg"
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        "video/mp4"
+    } else if bytes.len() >= 4 && bytes[0..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        "video/webm"
+    } else if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
+        "model/gltf-binary"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+#[allow(dead_code)]
+fn resolve_local_media_in_dir(
+    media_dir: &Path,
+    raw_id: &str,
+    want_thumb: bool,
+) -> Result<(PathBuf, String, Option<String>), (u16, String)> {
+    let clean = sanitize_media_id(raw_id).map_err(|e| (400u16, e))?;
+    let thumb_path = media_dir.join(format!("{}.thumb.bin", clean));
+    let bin_path = media_dir.join(format!("{}.bin", clean));
+    let target_path = if want_thumb && thumb_path.is_file() {
+        thumb_path
+    } else if bin_path.is_file() {
+        bin_path
+    } else {
+        return Err((404u16, format!("Media asset not found: \"{}\"", clean)));
+    };
+
+    let mut mime = String::new();
+    let mut name: Option<String> = None;
+    let meta_path = media_dir.join(format!("{}.meta.json", clean));
+    if let Ok(raw_meta) = fs::read_to_string(&meta_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw_meta) {
+            if !want_thumb {
+                if let Some(m) = val.get("mimeType").and_then(|v| v.as_str()) {
+                    if !m.trim().is_empty() {
+                        mime = m.trim().to_string();
+                    }
+                }
+            }
+            if let Some(n) = val.get("name").and_then(|v| v.as_str()) {
+                if !n.trim().is_empty() {
+                    name = Some(sanitize_filename(n, &clean));
+                }
+            }
+        }
+    }
+
+    if mime.is_empty() {
+        let mut head = [0u8; 16];
+        if let Ok(mut f) = fs::File::open(&target_path) {
+            let n = f.read(&mut head).unwrap_or(0);
+            mime = sniff_media_mime(&head[..n]).to_string();
+        } else {
+            mime = "application/octet-stream".to_string();
+        }
+    }
+
+    Ok((target_path, mime, name))
+}
+
+#[allow(dead_code)]
+fn list_disk_media_in_dir(
+    media_dir: &Path,
+    project_id_filter: Option<&str>,
+    http_base: Option<&str>,
+) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(media_dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if !fname.ends_with(".meta.json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(id) = val.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let pid = val.get("projectId").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(want_pid) = project_id_filter {
+            if !want_pid.is_empty() && pid != want_pid {
+                continue;
+            }
+        }
+        let bin_path = media_dir.join(format!("{}.bin", id));
+        let thumb_path = media_dir.join(format!("{}.thumb.bin", id));
+        let exists_on_disk = bin_path.is_file();
+        let kind = val.get("type").and_then(|v| v.as_str()).unwrap_or("image");
+        let http_url = http_base
+            .filter(|_| exists_on_disk)
+            .map(|b| format!("{}/local-media/{}", b.trim_end_matches('/'), id));
+        let thumb_url = http_url.as_ref().and_then(|u| {
+            if thumb_path.is_file() || kind == "video" || kind == "3d_model" {
+                Some(format!("{}?thumb=1", u))
+            } else if kind == "image" {
+                Some(u.clone())
+            } else {
+                None
+            }
+        });
+        items.push(json!({
+            "id": id,
+            "mediaId": id,
+            "projectId": if pid.is_empty() { Value::Null } else { json!(pid) },
+            "name": val.get("name").cloned().unwrap_or_else(|| json!(id)),
+            "type": kind,
+            "mimeType": val.get("mimeType").cloned().unwrap_or(Value::Null),
+            "size": val.get("size").cloned().unwrap_or(Value::Null),
+            "width": val.get("width").cloned().unwrap_or(Value::Null),
+            "height": val.get("height").cloned().unwrap_or(Value::Null),
+            "duration": if kind == "image" { Value::Null } else { val.get("duration").cloned().unwrap_or(Value::Null) },
+            "fps": val.get("fps").cloned().unwrap_or(Value::Null),
+            "createdAt": val.get("createdAt").cloned().unwrap_or(Value::Null),
+            "storedOnDisk": exists_on_disk,
+            "httpUrl": http_url,
+            "thumbUrl": thumb_url,
+            "filePath": if exists_on_disk { json!(bin_path.to_string_lossy()) } else { Value::Null }
+        }));
+    }
+    items.sort_by(|a, b| {
+        let ca = a.get("createdAt").and_then(|v| v.as_str()).unwrap_or("");
+        let cb = b.get("createdAt").and_then(|v| v.as_str()).unwrap_or("");
+        ca.cmp(cb).then_with(|| {
+            let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            ia.cmp(ib)
+        })
+    });
+    items
 }
 
 #[allow(dead_code)]
@@ -885,10 +1078,11 @@ fn execute_tool_call(app: &AppHandle, name: &str, raw_args: Value) -> Result<Val
 
     let data = dispatch_to_webview(app, name, Value::Object(args))?;
 
-    if name == "capture_frame" {
+    if name == "capture_frame" || name == "get_media" {
         if let Some(b64) = data.get("base64").and_then(|v| v.as_str()).map(|s| s.to_string()) {
             let mime = data
-                .get("mimeType")
+                .get("previewMimeType")
+                .or_else(|| data.get("mimeType"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("image/png")
                 .to_string();
@@ -976,7 +1170,8 @@ fn read_resource(app: &AppHandle, uri: &str) -> Result<Value, String> {
 
     let (cmd, params) = match uri {
         "studio://project/current" => ("get_project_state", json!({})),
-        "studio://project/layers" => ("list_layers", json!({ "includeNested": true })),
+        "studio://project/layers" | "studio://project/current/layers" => ("list_layers", json!({ "includeNested": true })),
+        "studio://project/media" | "studio://project/current/media" => ("list_media", json!({})),
         "studio://registry/effects" => ("list_effects", json!({})),
         "studio://registry/extensions" => ("run_extension_tool", json!({ "listOnly": true })),
         "studio://registry/fonts" => ("list_fonts", json!({})),
@@ -1039,7 +1234,7 @@ fn handle_json_rpc_message(app: &AppHandle, msg: Value) -> Option<Value> {
                         "name": "openfishtools-studio",
                         "version": version
                     },
-                    "instructions": "Control OpenFishTools Studio Standalone natively on desktop. Call list_sessions or get_project_state first, use batch_operations for multi-step scenes, read workflow skills via read_studio_skill or studio://skills (e.g. \"jedag-jedug-3d\" for JJ 3D edits), and use capture_frame to visually verify your edits."
+                    "instructions": "Control OpenFishTools Studio Standalone natively on desktop. Call list_sessions or get_project_state first (includes layers, timeline markers/namedMarkers, and mediaPool assets), use list_media / get_media (or studio://project/media and GET /local-media/<mediaId>) to inspect existing project media before asking for file paths, use batch_operations for multi-step scenes, read workflow skills via read_studio_skill or studio://skills (e.g. \"jedag-jedug-3d\" for JJ 3D edits), and use capture_frame to visually verify your edits."
                 }),
             ))
         }
@@ -1129,7 +1324,7 @@ fn write_http_response(
     extra_headers: &[(&str, &str)],
 ) {
     let mut header_buf = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\nAccess-Control-Expose-Headers: Mcp-Session-Id\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id\r\nAccess-Control-Expose-Headers: Mcp-Session-Id\r\nConnection: close\r\n",
         status,
         reason,
         content_type,
@@ -1216,6 +1411,137 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &AppHandle) {
         let body = serde_json::to_vec(&payload).unwrap_or_default();
         write_http_response(&mut stream, 200, "OK", "application/json; charset=utf-8", &body, &[]);
         return;
+    }
+
+    if path_only == "/media" && method == "GET" {
+        let storage_dir = crate::native_storage::get_active_storage_dir(app);
+        let media_dir = storage_dir.join("media");
+        let project_filter = parse_query_param(raw_target, "projectId");
+        let http_base = app
+            .try_state::<McpState>()
+            .and_then(|s| s.endpoint_url.lock().ok().and_then(|g| g.clone()))
+            .map(|ep| ep.trim_end_matches("/mcp").to_string());
+        let media = list_disk_media_in_dir(
+            &media_dir,
+            project_filter.as_deref(),
+            http_base.as_deref(),
+        );
+        let payload = json!({
+            "ok": true,
+            "storageDir": storage_dir.to_string_lossy(),
+            "projectId": project_filter,
+            "count": media.len(),
+            "media": media
+        });
+        let body = serde_json::to_vec(&payload).unwrap_or_default();
+        write_http_response(&mut stream, 200, "OK", "application/json; charset=utf-8", &body, &[]);
+        return;
+    }
+
+    if let Some(raw_media_id) = path_only.strip_prefix("/local-media/") {
+        if method == "GET" || method == "HEAD" {
+            let media_dir = crate::native_storage::get_active_storage_dir(app).join("media");
+            let want_thumb = parse_query_param(raw_target, "thumb")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            let (target_path, mime, orig_name) =
+                match resolve_local_media_in_dir(&media_dir, raw_media_id, want_thumb) {
+                    Ok(res) => res,
+                    Err((status, msg)) => {
+                        let reason = if status == 400 { "Bad Request" } else { "Not Found" };
+                        let body = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
+                        write_http_response(&mut stream, status, reason, "application/json", &body, &[]);
+                        return;
+                    }
+                };
+            let file_path_hdr = target_path.to_string_lossy().into_owned();
+            let disp_hdr = orig_name.map(|n| format!("inline; filename=\"{}\"", n));
+
+            if method == "HEAD" {
+                let len_str = fs::metadata(&target_path)
+                    .map(|m| m.len().to_string())
+                    .unwrap_or_else(|_| "0".to_string());
+                let mut hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nX-Media-File-Path: {}\r\nConnection: close\r\n",
+                    mime, len_str, file_path_hdr
+                );
+                if let Some(d) = disp_hdr.as_deref() {
+                    hdr.push_str(&format!("Content-Disposition: {}\r\n", d));
+                }
+                hdr.push_str("\r\n");
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.flush();
+                return;
+            }
+
+            if let Some(range_hdr) = headers.get("range") {
+                if let Some(spec) = range_hdr.strip_prefix("bytes=") {
+                    if let Ok(mut f) = fs::File::open(&target_path) {
+                        if let Ok(meta) = f.metadata() {
+                            let total_len = meta.len();
+                            if total_len > 0 {
+                                let mut rparts = spec.split('-');
+                                let s_str = rparts.next().unwrap_or("");
+                                let e_str = rparts.next().unwrap_or("");
+                                if let Ok(start) = s_str.parse::<u64>() {
+                                    let max_chunk: u64 = 16 * 1024 * 1024;
+                                    let end = if e_str.is_empty() {
+                                        (start + max_chunk - 1).min(total_len - 1)
+                                    } else {
+                                        e_str.parse::<u64>().unwrap_or(total_len - 1).min(total_len - 1)
+                                    };
+                                    if start <= end && start < total_len {
+                                        let chunk_len = (end - start + 1) as usize;
+                                        let mut buf = vec![0u8; chunk_len];
+                                        if f.seek(SeekFrom::Start(start)).is_ok()
+                                            && f.read_exact(&mut buf).is_ok()
+                                        {
+                                            let cr = format!("bytes {}-{}/{}", start, end, total_len);
+                                            let mut extra: Vec<(&str, &str)> = vec![
+                                                ("Accept-Ranges", "bytes"),
+                                                ("Content-Range", cr.as_str()),
+                                                ("X-Media-File-Path", file_path_hdr.as_str()),
+                                            ];
+                                            if let Some(d) = disp_hdr.as_deref() {
+                                                extra.push(("Content-Disposition", d));
+                                            }
+                                            write_http_response(
+                                                &mut stream,
+                                                206,
+                                                "Partial Content",
+                                                &mime,
+                                                &buf,
+                                                &extra,
+                                            );
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            match fs::read(&target_path) {
+                Ok(bytes) => {
+                    let mut extra: Vec<(&str, &str)> = vec![
+                        ("Accept-Ranges", "bytes"),
+                        ("X-Media-File-Path", file_path_hdr.as_str()),
+                    ];
+                    if let Some(d) = disp_hdr.as_deref() {
+                        extra.push(("Content-Disposition", d));
+                    }
+                    write_http_response(&mut stream, 200, "OK", &mime, &bytes, &extra);
+                }
+                Err(e) => {
+                    let body = serde_json::to_vec(&json!({ "error": format!("Failed reading media: {}", e) }))
+                        .unwrap_or_default();
+                    write_http_response(&mut stream, 500, "Internal Server Error", "application/json", &body, &[]);
+                }
+            }
+            return;
+        }
     }
 
     if path_only == "/mcp" && method == "DELETE" {
@@ -1351,6 +1677,57 @@ mod tests {
         assert!(tools
             .iter()
             .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("read_studio_skill")));
+        assert!(tools
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("list_media")));
+        assert!(tools
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("get_media")));
+        assert!(resources
+            .iter()
+            .any(|r| r.get("uri").and_then(|v| v.as_str()) == Some("studio://project/media")));
+    }
+
+    #[test]
+    fn test_local_media_resolution_and_security() {
+        let tmp = std::env::temp_dir().join(format!("ofts_media_mcp_test_{}", McpState::now_ms()));
+        fs::create_dir_all(&tmp).unwrap();
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake_png_body";
+        fs::write(tmp.join("med_123.bin"), png_bytes).unwrap();
+        fs::write(
+            tmp.join("med_123.meta.json"),
+            r#"{"id":"med_123","projectId":"prj_a","name":"hero.png","type":"image","mimeType":"image/png","size":21,"width":1080,"height":1920,"thumbUrl":"blob:ofts://dead"}"#,
+        )
+        .unwrap();
+
+        let (p, mime, name) = resolve_local_media_in_dir(&tmp, "med_123", false).unwrap();
+        assert_eq!(p, tmp.join("med_123.bin"));
+        assert_eq!(mime, "image/png");
+        assert_eq!(name.as_deref(), Some("hero.png"));
+
+        // Path traversal must be rejected with 400
+        assert_eq!(
+            resolve_local_media_in_dir(&tmp, "../etc/passwd", false).unwrap_err().0,
+            400
+        );
+        assert_eq!(
+            resolve_local_media_in_dir(&tmp, "med_missing", false).unwrap_err().0,
+            404
+        );
+
+        assert_eq!(parse_query_param("/local-media/med_123?thumb=1&foo=bar", "thumb").as_deref(), Some("1"));
+        assert_eq!(parse_query_param("/media?projectId=prj_a", "projectId").as_deref(), Some("prj_a"));
+
+        let listed = list_disk_media_in_dir(&tmp, Some("prj_a"), Some("http://127.0.0.1:3000"));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], "med_123");
+        assert_eq!(listed[0]["httpUrl"], "http://127.0.0.1:3000/local-media/med_123");
+        assert_eq!(listed[0]["thumbUrl"], "http://127.0.0.1:3000/local-media/med_123");
+
+        let empty = list_disk_media_in_dir(&tmp, Some("prj_other"), Some("http://127.0.0.1:3000"));
+        assert!(empty.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
