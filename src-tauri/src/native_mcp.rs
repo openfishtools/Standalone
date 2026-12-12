@@ -653,7 +653,7 @@ fn build_prompt_messages(name: &str, args: &Value) -> Result<Value, String> {
                     "content": {
                         "type": "text",
                         "text": format!(
-                            "Create a {} beat-synced edit on the active OpenFishTools Studio project:\n1. Read studio://skills/jedag-jedug-3d (or call read_studio_skill({{ skillName: \"jedag-jedug-3d\" }})) first for Studio JJ best practices.\n2. Ask the user for Intro/Main/Loop/Outro sections and check existing beatmarks via manage_beatmarks({{ action: \"get\" }}).\n3. Use Studio Beat Extensions via run_extension_tool (OSCILLATE, PANNING_MIX_PR, SCALE_BEAT, FLASH, etc.).\n4. Call capture_frame at beat timestamps to visually verify framing and make sure tile/overscan prevents edge leaks.",
+                            "Create a {} beat-synced edit on the active OpenFishTools Studio project:\n1. Read studio://skills/jedag-jedug-3d (or call read_studio_skill({{ skillName: \"jedag-jedug-3d\" }})) first for Studio JJ best practices.\n2. Inspect get_project_state (which includes timeline markers & namedMarkers) and manage_beatmarks({{ action: \"get\" }}) to read existing Intro/Main/Drop/Loop/Outro named markers and beatmarks, then confirm with the user.\n3. Use Studio Beat Extensions via run_extension_tool (OSCILLATE, PANNING_MIX_PR, SCALE_BEAT, FLASH, etc.).\n4. Call capture_frame at beat timestamps to visually verify framing and make sure tile/overscan prevents edge leaks.",
                             intensity
                         )
                     }
@@ -1334,9 +1334,20 @@ mod tests {
         assert!(tools.len() >= 29);
         assert!(resources.len() >= 8);
         assert!(prompts.len() >= 4);
-        assert!(tools
+        let beatmarks_tool = tools
             .iter()
-            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("manage_beatmarks")));
+            .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("manage_beatmarks"))
+            .expect("manage_beatmarks tool missing");
+        let bm_props = beatmarks_tool
+            .pointer("/inputSchema/properties")
+            .and_then(|v| v.as_object())
+            .expect("manage_beatmarks inputSchema.properties missing");
+        assert!(bm_props.contains_key("scope"), "manage_beatmarks must expose scope parameter");
+        let one_of = beatmarks_tool
+            .pointer("/inputSchema/properties/markers/items/oneOf")
+            .and_then(|v| v.as_array())
+            .expect("manage_beatmarks markers items must support number and object via oneOf");
+        assert!(one_of.len() >= 2);
         assert!(tools
             .iter()
             .any(|t| t.get("name").and_then(|v| v.as_str()) == Some("read_studio_skill")));

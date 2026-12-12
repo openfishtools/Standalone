@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.6
+
+- Memperbarui fallback manifest MCP (`mcp-manifest-fallback.json`) dan prompt/unit test `native_mcp.rs` untuk dukungan `scope` (`all`/`timeline`/`layer`) serta named/colored markers pada `manage_beatmarks` dan `get_project_state`.
+- Sinkronisasi versi dengan FishTools Studio v0.9.6.
+
 ## v0.9.4
 
 - Menambahkan deteksi magic-bytes MIME (`JPEG`/`PNG`/`WebP`) untuk endpoint `/preview-cache/`.
